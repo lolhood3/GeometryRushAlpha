@@ -28,6 +28,7 @@
 import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import puppeteer from 'puppeteer-core';
+import { buttonAudit, CONTROLS, stateAudit } from './visual/buttons.mjs';
 import { fresh, mid } from './visual/profiles.mjs';
 
 const { REPLAYS } = await import('../src/game/levels/replays.ts');
@@ -258,6 +259,32 @@ const SCENES = [
     await page.waitForSelector('.results__panel', { timeout: 30000 }); await sleep(1500); await shot('results', { playing: true });
     await leave(page);
   }],
+  // Every state of every kind of control, screen by screen. Last, because pressing and focusing leaves things selected.
+  ['states', async (page, shot) => {
+    await shot.states('states-menu');
+    await clickText(page, '.menu-item', 'levels'); await shot.states('states-levels');
+    await page.evaluate(() => document.querySelector('[data-challenges]')?.click()); await sleep(500); await shot.states('states-levels-challenges');
+    await back(page); await back(page);
+    await clickText(page, '.menu-item', 'garage'); await shot.states('states-garage'); await back(page);
+    await clickText(page, '.menu-item', 'records'); await shot.states('states-records');
+    await page.evaluate(() => document.querySelectorAll('[role="tab"]')[1]?.click()); await sleep(600); await shot.states('states-records-tab');
+    await back(page);
+    await clickText(page, '.menu-item', 'updates'); await shot.states('states-updates'); await back(page);
+    await clickText(page, '.menu-item', 'settings');
+    const panes = await page.evaluate(() => document.querySelectorAll('.set-nav__item').length);
+    for (let i = 0; i < panes; i++) {
+      await page.evaluate((i) => document.querySelectorAll('.set-nav__item')[i].click(), i); await sleep(600);
+      await shot.states(`states-settings-${i + 1}`);
+    }
+    await clickText(page, 'button', '^reset$'); await shot.states('states-settings-reset'); await back(page);
+    await back(page);
+    await clickText(page, '.menu-item', 'credits'); await shot.states('states-credits'); await back(page);
+    await start(page, 'genesis'); await page.keyboard.press('Escape'); await page.waitForSelector('.pause__panel', { timeout: 8000 }); await shot.states('states-pause');
+    await leave(page);
+    await start(page, 'genesis'); await playTo(page, 'genesis', 126.5); await resume(page);
+    await page.waitForSelector('.results__panel', { timeout: 30000 }); await sleep(1500); await shot.states('states-results');
+    await leave(page);
+  }],
 ];
 
 async function visit(browser, base, sizeName, report) {
@@ -278,6 +305,19 @@ async function visit(browser, base, sizeName, report) {
   const shot = async (name, o = {}) => {
     await settle(page);
     const problems = await page.evaluate(audit, !!o.playing);
+    problems.push(...await page.evaluate(buttonAudit, CONTROLS, !!size.touch));
+    for (const n of noise.splice(0)) problems.push(`console: ${n}`);
+    await page.screenshot({ path: join(dir, `${name}.png`) });
+    record(name, problems);
+  };
+  /** Hover, press and keyboard focus on the controls now on screen. A mouse is needed, so phones are left out. */
+  shot.states = async (name) => {
+    if (size.touch) return;
+    await settle(page);
+    // The first Tab tells the browser a keyboard is in use, so focus given after it is drawn as keyboard focus.
+    await page.keyboard.press('Tab');
+    const { problems, checked } = await stateAudit(page, CONTROLS, sleep);
+    if (!checked) problems.push('no control was found to check');
     for (const n of noise.splice(0)) problems.push(`console: ${n}`);
     await page.screenshot({ path: join(dir, `${name}.png`) });
     record(name, problems);

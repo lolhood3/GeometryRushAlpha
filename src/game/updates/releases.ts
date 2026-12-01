@@ -10,6 +10,30 @@ import type { Release } from './types.ts';
  */
 export const RELEASES: readonly Release[] = [
   {
+    id: 'v2-5-4',
+    version: '2.5.4',
+    label: 'Hotfix 06',
+    title: 'Every Button',
+    date: '2026-12-01',
+    category: 'Hotfix',
+    era: 'v2',
+    description: 'Buttons that were drawn wrong, starting with the track list on a phone, and a pass over every control in the game: its frame, its size, and how it answers a pointer, a press and the keyboard.',
+    features: [],
+    improvements: [
+      'Every control now answers a press. Menu rows, tabs, switches, table rows and the parts of the route dim for as long as they are held, where before only framed buttons showed it',
+      'Keyboard focus shows on the tab or section that is already chosen, in the Garage, in Settings and on the route, where it used to be hidden',
+      'A switch in Settings lights when the pointer is on its row, since the whole row presses it',
+    ],
+    fixes: [
+      'Level select on a phone: the track tabs were of different heights, and a long name and its progress line ran out through the side of the tab. All tabs are now one size, wide enough for the name and its line of facts',
+      'Back, Close, Cancel, Prev, Next, Levels and Race a run code were bare text until hovered, so they did not look like buttons. They have a frame of their own now, dimmer than a standard button, and the same hover, pressed and focus states as the rest',
+      'Restore defaults and Reset keys in Settings were small faint text, too small for a finger. They are standard buttons',
+      'The mute button, the pause button and the remove-checkpoint button had no line along their two cut corners. Their edge now follows the cut, as it does on every other button',
+      'The minus and plus beside a slider, and the achievement filters, had no outline until hovered',
+      'Settings on a short phone: the section list rows were too low to press comfortably',
+    ],
+  },
+  {
     id: 'v2-5-3',
     version: '2.5.3',
     label: 'Hotfix 05',
