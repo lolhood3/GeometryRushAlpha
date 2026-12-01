@@ -147,6 +147,8 @@ const QUALITY = {
   high: { dpr: 2, bg: 1, density: 1 },
 } as const;
 const SCALES = [1, 0.85, 0.7, 0.58];
+/** Frames between two checks for WebGL errors: about two seconds at 60 FPS. */
+const ERROR_CHECK_FRAMES = 120;
 /** Fewest particles the adaptive cap ever allows: enough for a crash to still read as one. */
 const MIN_PARTICLES = 160;
 
@@ -285,6 +287,10 @@ export class Game {
       this.look = resolveLook(p.loadout);
       this.dressTwins();
     });
+    // A lost context draws nothing until the browser gives it back. The run is paused at once rather
+    // than left playing blind with the music running; the picture returns behind the pause menu.
+    this.renderer.onContextLost = () => { if (this.state.mode === 'play') this.pause(); };
+    this.renderer.onContextRestored = () => { this.needsResize = true; };
     new ResizeObserver(() => { this.needsResize = true; }).observe(canvas);
     window.addEventListener('resize', () => { this.needsResize = true; });
     this.audio.onStateChange = () => this.onAudioState();
@@ -1165,6 +1171,10 @@ export class Game {
   private frame(dt: number): void {
     if (this.renderer.lost || this.suspended) return;
     this.time += dt;
+    const diag = this.renderer.diag;
+    diag.frame(dt * 1000);
+    // Asking WebGL for errors holds the frame up, so it is asked once in a while, not every frame.
+    if (diag.frames % ERROR_CHECK_FRAMES === 0) this.renderer.checkErrors();
     if (this.needsResize) this.resize();
     this.input.poll();
 
@@ -1412,6 +1422,22 @@ export class Game {
     this.renderer.resize(this.cssW, this.cssH, Math.max(0.5, ratio));
     this.camera.layout(this.renderer.width, this.renderer.height);
     this.live.resolution = `${this.renderer.width}×${this.renderer.height}`;
+  }
+
+  /**
+   * How rendering has gone since the game opened, as text: the graphics chip,
+   * the context it gave, frame timing and every fault recorded. For reporting
+   * a display problem on a device that cannot be tested from here.
+   */
+  renderReport(): string {
+    const r = this.renderer;
+    const q = this.settings.quality;
+    return r.diag.report([
+      `Geometry Rush ${__APP_VERSION__}`,
+      navigator.userAgent,
+      `Screen: ${Math.round(this.cssW)}×${Math.round(this.cssH)} at ${+(window.devicePixelRatio || 1).toFixed(3)}×, drawn at ${r.width}×${r.height}${document.fullscreenElement ? ', fullscreen' : ''}`,
+      `Quality: ${q}${q === 'auto' ? ` (step ${this.scaleIdx + 1} of ${SCALES.length})` : ''}, effects ${Math.round(this.budget.share * 100)}%, ${Math.round(this.loop.fps)} FPS`,
+    ]).join('\n');
   }
 
   /** Keeps the frame rate: thins effects when frames run long and, on Auto, lowers the render resolution after that. */

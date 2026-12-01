@@ -1,12 +1,35 @@
 import type { RGB } from './color.ts';
-import { ribbonMesh } from './ribbon.ts';
+import { RenderDiagnostics, glErrorName, type GpuInfo } from './diagnostics.ts';
+import { PIECE_VERTICES, ribbonMesh, VERTEX_FLOATS } from './ribbon.ts';
 import { BG_FS, BG_VS, RIBBON_FS, RIBBON_VS, SHAPE_FS, SHAPE_VS } from './shaders.ts';
 
 export const Shape = { Box: 0, Circle: 1, Tri: 2, Saw: 3, Blob: 4, Fade: 5, Block: 6, Hex: 7 } as const;
 
 const STRIDE = 48;
 const MAX_INSTANCES = 4096;
-const MAX_RIBBON_VERTS = 1024;
+/** Room for a ribbon of 128 pieces; the longest trail has 96 points. */
+const MAX_RIBBON_VERTS = 128 * PIECE_VERTICES;
+
+/**
+ * How the WebGL context is asked for.
+ *
+ * `desynchronized` must stay off. It asks the browser to skip its compositor
+ * and hand the canvas to the screen directly. On ChromeOS that means the
+ * screen reads the very buffer the game is drawing into, so it can show a
+ * frame that has only just been wiped, or one with the backdrop drawn and
+ * nothing else yet: the picture flickers. This game redraws the whole canvas
+ * every frame, in several passes, which is exactly the case that hint is not
+ * for. Left off, every frame goes to the screen whole.
+ *
+ * No antialiasing, depth or stencil buffer: the shapes are antialiased in the
+ * shader and drawn back to front, and the smaller buffer matters on a weak
+ * graphics chip.
+ */
+export const CONTEXT_ATTRIBUTES: WebGLContextAttributes = {
+  alpha: false, antialias: false, depth: false, stencil: false,
+  premultipliedAlpha: true, preserveDrawingBuffer: false,
+  powerPreference: 'high-performance', desynchronized: false,
+};
 
 export interface BackgroundParams {
   time: number;
@@ -63,6 +86,11 @@ export class Renderer {
   lost = false;
   /** Instances submitted during the last frame (diagnostics). */
   lastInstances = 0;
+  /** Frame timing and rendering faults since the game opened. */
+  readonly diag = new RenderDiagnostics();
+  /** Called when the browser takes the context away, and when it has been rebuilt. */
+  onContextLost: (() => void) | null = null;
+  onContextRestored: (() => void) | null = null;
 
   private camX = 0;
   private camY = 0;
@@ -83,19 +111,68 @@ export class Renderer {
   private readonly u32 = new Uint32Array(this.data);
   private count = 0;
   private frameInstances = 0;
-  private readonly ribbonData = new Float32Array(MAX_RIBBON_VERTS * 4);
+  private readonly ribbonData = new Float32Array(MAX_RIBBON_VERTS * VERTEX_FLOATS);
 
   constructor(canvas: HTMLCanvasElement) {
     this.canvas = canvas;
-    const gl = canvas.getContext('webgl2', {
-      alpha: false, antialias: false, depth: false, stencil: false,
-      premultipliedAlpha: true, powerPreference: 'high-performance', desynchronized: true,
-    });
+    const gl = canvas.getContext('webgl2', CONTEXT_ATTRIBUTES);
     if (!gl) throw new Error('WebGL2 is not available');
     this.gl = gl;
     this.setup();
-    canvas.addEventListener('webglcontextlost', (e) => { e.preventDefault(); this.lost = true; });
-    canvas.addEventListener('webglcontextrestored', () => { this.setup(); this.lost = false; });
+    this.diag.gpu = this.describe();
+    canvas.addEventListener('webglcontextlost', (e) => {
+      // Without this the browser never offers the context back.
+      e.preventDefault();
+      this.lost = true;
+      this.diag.note('context-lost', `at ${this.width}×${this.height}`);
+      this.onContextLost?.();
+    });
+    canvas.addEventListener('webglcontextrestored', () => {
+      // Everything made with the old context is gone: programs, buffers and vertex arrays are built again.
+      try {
+        this.setup();
+      } catch (err) {
+        this.diag.note('error', `could not rebuild after a lost context: ${err instanceof Error ? err.message : String(err)}`);
+        return;
+      }
+      this.lost = false;
+      this.diag.gpu = this.describe();
+      this.diag.note('context-restored', `at ${this.width}×${this.height}`);
+      this.onContextRestored?.();
+    });
+  }
+
+  /** What the graphics system reports about itself and about the context it actually gave. */
+  private describe(): GpuInfo {
+    const gl = this.gl;
+    const str = (v: unknown): string => (typeof v === 'string' ? v : '');
+    // Chrome gives the real names here; where it does not, the debug extension has them.
+    const ext = gl.getExtension('WEBGL_debug_renderer_info');
+    const viewport = gl.getParameter(gl.MAX_VIEWPORT_DIMS) as Int32Array | null;
+    return {
+      renderer: str(ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : null) || str(gl.getParameter(gl.RENDERER)) || 'unknown',
+      vendor: str(ext ? gl.getParameter(ext.UNMASKED_VENDOR_WEBGL) : null) || str(gl.getParameter(gl.VENDOR)),
+      version: str(gl.getParameter(gl.VERSION)),
+      shading: str(gl.getParameter(gl.SHADING_LANGUAGE_VERSION)),
+      maxTextureSize: Number(gl.getParameter(gl.MAX_TEXTURE_SIZE)) || 0,
+      maxViewport: [viewport?.[0] ?? 0, viewport?.[1] ?? 0],
+      attributes: { ...(gl.getContextAttributes() ?? {}) },
+    };
+  }
+
+  /**
+   * Asks WebGL whether anything has gone wrong since the last time. The answer
+   * has to come back from the graphics process, which holds the frame up, so
+   * this is for an occasional check and never for every frame.
+   */
+  checkErrors(): void {
+    if (this.lost) return;
+    const gl = this.gl;
+    for (let i = 0; i < 4; i++) {
+      const code = gl.getError();
+      if (code === gl.NO_ERROR || code === gl.CONTEXT_LOST_WEBGL) return;
+      this.diag.note('gl-error', glErrorName(code));
+    }
   }
 
   private setup(): void {
@@ -140,9 +217,10 @@ export class Renderer {
     gl.bindBuffer(gl.ARRAY_BUFFER, this.ribbonBuf);
     gl.bufferData(gl.ARRAY_BUFFER, this.ribbonData.byteLength, gl.DYNAMIC_DRAW);
     gl.enableVertexAttribArray(0);
-    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 16, 0);
+    // Position, then (distance from the centre line, half width there, alpha).
+    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, VERTEX_FLOATS * 4, 0);
     gl.enableVertexAttribArray(1);
-    gl.vertexAttribPointer(1, 2, gl.FLOAT, false, 16, 8);
+    gl.vertexAttribPointer(1, 3, gl.FLOAT, false, VERTEX_FLOATS * 4, 8);
 
     this.bgVao = gl.createVertexArray()!;
     gl.bindVertexArray(null);
@@ -158,8 +236,11 @@ export class Renderer {
     const h = Math.max(1, Math.round(cssH * pixelRatio));
     this.pixelRatio = pixelRatio;
     if (w === this.width && h === this.height) return false;
+    // Setting the size throws the picture away, so it is only done when the size really changes
+    // and only from inside a frame, which draws the new one before anything is shown.
     this.width = this.canvas.width = w;
     this.height = this.canvas.height = h;
+    this.diag.note('resize', `${w}×${h}`);
     return true;
   }
 
@@ -246,8 +327,7 @@ export class Renderer {
     if (n < 2) return;
     this.flush();
     const out = this.ribbonData;
-    // Six vertices for every piece between two points.
-    const max = Math.min(n, Math.floor(MAX_RIBBON_VERTS / 6) + 1);
+    const max = Math.min(n, Math.floor(MAX_RIBBON_VERTS / PIECE_VERTICES) + 1);
     const o = ribbonMesh(pts, max, out);
     const gl = this.gl;
     gl.useProgram(this.ribbonProg);
@@ -257,7 +337,7 @@ export class Renderer {
     gl.uniform4f(this.u.r_cam, this.camX, this.camY, (2 * this.camScale) / this.width, (2 * this.camScale) / this.height);
     gl.uniform4f(this.u.r_color, color[0], color[1], color[2], alpha);
     gl.uniform1f(this.u.r_core, core);
-    gl.drawArrays(gl.TRIANGLES, 0, o / 4);
+    gl.drawArrays(gl.TRIANGLES, 0, o / VERTEX_FLOATS);
   }
 
   end(): void {

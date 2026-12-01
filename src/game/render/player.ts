@@ -112,6 +112,22 @@ const MAX_POINTS = 96;
 const SPACING = 0.22;
 
 /** Position history rendered as a tapered additive ribbon. */
+/** How far behind the player the ribbon reaches its full width, in cells along the path. */
+export const HEAD_REACH = 1.7;
+/** The share of its width the ribbon has where it meets the middle of the player. */
+export const HEAD_WIDTH = 0.34;
+
+/**
+ * The share of its body width a ribbon has `d` cells behind its head. It
+ * leaves the player narrow and eases out to the full width: no slope at
+ * either end, so there is no corner where the narrowing starts or stops.
+ */
+export function headTaper(d: number): number {
+  if (d >= HEAD_REACH) return 1;
+  const u = Math.max(0, d) / HEAD_REACH;
+  return HEAD_WIDTH + (1 - HEAD_WIDTH) * u * u * (3 - 2 * u);
+}
+
 export class TrailRibbon {
   private readonly xs = new Float32Array(MAX_POINTS);
   private readonly ys = new Float32Array(MAX_POINTS);
@@ -164,8 +180,17 @@ export class TrailRibbon {
         pts[i * 4] = this.liveX;
         pts[i * 4 + 1] = this.liveY;
       }
+      // The body: widest at the head end, narrowing to a quarter at the tail.
       pts[i * 4 + 2] = width * (0.25 + 0.75 * t);
       pts[i * 4 + 3] = t * t;
+    }
+    // The head: the ribbon narrows into the player instead of meeting it at full width. Measured
+    // along the path from the newest point, which follows the player exactly, so the narrowing
+    // moves with the player and does not jump when a new point is committed or the path turns.
+    let d = 0;
+    for (let i = count - 1; i >= 0 && d < HEAD_REACH; i--) {
+      if (i < count - 1) d += Math.hypot(pts[(i + 1) * 4] - pts[i * 4], pts[(i + 1) * 4 + 1] - pts[i * 4 + 1]);
+      pts[i * 4 + 2] *= headTaper(d);
     }
     if (tr.dual) {
       r.ribbon(pts, count, look.secondary, 0.8 * alpha, 0);

@@ -118,32 +118,46 @@ void main() {
   // Glow: an exponential falloff over the glow radius. On its own it never reaches zero: at the
   // radius, which is where the quad ends, 5% of it is left, and that showed as the outline of the
   // quad around every glowing shape. The outer half is eased out so nothing is left at the edge.
-  float reach = clamp(max(d, 0.0) / max(v_glow.x, 0.0001), 0.0, 1.0);
-  float glow = v_glow.y * exp(-reach * 3.0) * (1.0 - smoothstep(0.5, 1.0, reach)) * (1.0 - inside * 0.65);
+  //
+  // Inside a filled shape the glow is a flat share of its strength, which lifts the fill. An
+  // outline with no fill has nothing to lift, and the same flat share filled it with a haze: a
+  // ring drew as a ring with a faint disc in it. There the glow now falls off inwards from the
+  // stroke exactly as it does outwards, and the middle is left clear.
+  float hollow = 1.0 - smoothstep(0.0, 0.04, v_fill.a);
+  float open = hollow * (1.0 - band);
+  float dist = max(d, 0.0) + max(-d - stroke, 0.0) * hollow;
+  float reach = clamp(dist / max(v_glow.x, 0.0001), 0.0, 1.0);
+  float glow = v_glow.y * exp(-reach * 3.0) * (1.0 - smoothstep(0.5, 1.0, reach)) * (1.0 - inside * 0.65 * (1.0 - open));
   o = vec4(rgb * alpha + v_line.rgb * glow, alpha);
 }`;
 
 export const RIBBON_VS = `#version 300 es
 layout(location=0) in vec2 a_pos;
-layout(location=1) in vec2 a_va;
+layout(location=1) in vec3 a_owa;
 uniform vec4 u_cam;
-out vec2 v_va;
+out vec3 v_owa;
 void main() {
   gl_Position = vec4((a_pos - u_cam.xy) * u_cam.zw, 0.0, 1.0);
-  v_va = a_va;
+  v_owa = a_owa;
 }`;
 
 export const RIBBON_FS = `#version 300 es
 precision highp float;
-in vec2 v_va;
+// Distance from the centre line, the half width there, and alpha.
+in vec3 v_owa;
 uniform vec4 u_color;
 uniform float u_core;
 out vec4 o;
 void main() {
-  float v = abs(v_va.x);
+  // How far across the ribbon this pixel is, 0 on the centre line and 1 at either edge. The
+  // distance and the width are interpolated separately and divided here: over a piece that
+  // changes width, that is the only way the two triangles of the piece agree.
+  // Kept inside what GLSL defines: pow() of a negative base and smoothstep() with its edges the
+  // wrong way round are both left to the driver, and v can come out a hair over 1 at the edge.
+  float v = min(abs(v_owa.x) / max(v_owa.y, 0.00001), 1.0);
   float body = pow(1.0 - v, 1.4);
-  float core = smoothstep(0.55, 0.0, v) * u_core;
-  float a = v_va.y * u_color.a;
+  float core = (1.0 - smoothstep(0.0, 0.55, v)) * u_core;
+  float a = v_owa.z * u_color.a;
   o = vec4((u_color.rgb * body + vec3(core)) * a, body * a * 0.35);
 }`;
 
@@ -203,7 +217,7 @@ void main() {
       vec2 f = fract(sp) - 0.5;
       float h = hash(id);
       float tw = 0.55 + 0.45 * sin(u_time * (0.8 + h * 2.0) + h * 40.0);
-      float star = step(0.94, h) * smoothstep(0.11, 0.0, length(f + (vec2(hash(id + 3.1), hash(id + 9.7)) - 0.5) * 0.6));
+      float star = step(0.94, h) * (1.0 - smoothstep(0.0, 0.11, length(f + (vec2(hash(id + 3.1), hash(id + 9.7)) - 0.5) * 0.6)));
       col += vec3(star * tw * 0.55 * smoothstep(0.05, 0.5, y));
 
       // Two parallax skylines of stepped monoliths.
@@ -216,7 +230,7 @@ void main() {
         vec3 lay = mix(u_sky0, u_sky1, 0.3 + 0.3 * fi) * (0.5 + 0.3 * fi);
         float fx = fract(x);
         float edge = smoothstep(hgt - 0.0045, hgt - 0.001, y);
-        float side = smoothstep(0.035, 0.0, min(fx, 1.0 - fx)) * 0.25;
+        float side = (1.0 - smoothstep(0.0, 0.035, min(fx, 1.0 - fx))) * 0.25;
         float win = step(0.86, hash(vec2(floor(x * 3.0), floor(y * 90.0) + fi * 31.0))) * 0.14;
         lay += u_acc * (edge * (0.22 + 0.5 * u_pulse) + side * 0.12 + win * (0.4 + u_pulse)) * (0.55 + 0.45 * fi);
         col = mix(col, lay, m);
