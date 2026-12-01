@@ -10,6 +10,28 @@ import type { Release } from './types.ts';
  */
 export const RELEASES: readonly Release[] = [
   {
+    id: 'v2-5-3',
+    version: '2.5.3',
+    label: 'Hotfix 05',
+    title: 'Whole Frames',
+    date: '2026-12-01',
+    category: 'Hotfix',
+    era: 'v2',
+    description: 'A picture that flickered on Chromebooks, and three visual faults: the Skip button on the intro card, the trail where it meets the player, and the ring of a jump on the beat.',
+    features: [],
+    improvements: [
+      'Settings > Video has a Rendering report to copy: your graphics chip, frame timing and any display fault since the game opened. Send it along when the picture misbehaves',
+      'If the browser takes the graphics context away during a run, the run pauses at once and the picture comes back behind the pause menu, instead of the track playing on unseen',
+      'The bright centre of a trail follows the path exactly through a landing or a turn, and the trail is level again straight after the corner',
+    ],
+    fixes: [
+      'On Chromebooks the picture could flash on and off during a run. The game asked the browser to send its canvas straight to the screen, skipping the step that swaps in finished frames; ChromeOS then showed frames that had just been wiped or were only part drawn. Every frame now reaches the screen whole',
+      'Skip on the intro card, and Skip the intro in the pause menu, are framed buttons again like every other button, with the same hover, pressed and focus states',
+      'The trail no longer meets the player at its full width. It narrows smoothly over the last stretch; the rest of the trail keeps its width, length, colour and fade',
+      'The ring of a jump on the beat no longer has a faint disc inside it. The middle is clear and the glow sits on the ring, inside and out',
+    ],
+  },
+  {
     id: 'v2-5-2',
     version: '2.5.2',
     label: 'Hotfix 04',

@@ -142,8 +142,8 @@
 .coach__steps i { width: 22px; height: 3px; background: rgba(255, 255, 255, 0.16); }
 .coach__steps i.is-on { background: var(--accent); }
 .coach__steps i.is-done { background: var(--ok); }
-.coach__skip { grid-column: 3; grid-row: 1 / span 2; align-self: stretch; padding: 0 12px; min-width: 56px; min-height: 44px; font-family: var(--font-mono); font-size: 11px; letter-spacing: 0.18em; text-transform: uppercase; color: var(--ink-3); border-left: 1px solid var(--line); transition: color 0.15s ease; }
-.coach__skip:hover, .coach__skip:focus-visible { color: var(--ink); outline: none; }
+/* Skip is the standard small button, placed beside the text and tall enough for a thumb. */
+.coach__skip { grid-column: 3; grid-row: 1 / span 2; align-self: center; min-height: 40px; }
 @keyframes coach-in { from { opacity: 0; transform: translate(-50%, -10px); } }
 @keyframes coach-text { from { opacity: 0; transform: translate3d(0, 6px, 0); } }
 .is-contrast .coach { background: rgba(2, 3, 8, 0.96); }
@@ -223,7 +223,7 @@
   .pause__actions .btn { min-width: 0; min-height: 40px; padding: 4px 12px; font-size: 11px; white-space: normal; text-align: left; line-height: 1.25; }
   .pause__actions .btn--primary { grid-column: 1 / -1; min-height: 48px; padding: 4px 16px; font-size: 13px; }
   .pause__actions .pause__wide { grid-column: 1 / -1; }
-  /* Alone on the last row, Exit takes the whole row like the buttons above it. */
+  /* Alone on the last row, Exit takes the whole row like the buttons above it. With Skip the intro after it, the two share the row. */
   .pause__actions .pause__exit:last-child { grid-column: 1 / -1; }
   .pause__parts .btn { justify-self: stretch; justify-content: flex-start; padding-inline: 10px; letter-spacing: 0.06em; }
   .next__row { padding: 6px 12px; }

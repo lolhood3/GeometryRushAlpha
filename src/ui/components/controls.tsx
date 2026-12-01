@@ -16,9 +16,11 @@ interface ButtonProps {
   /** Sound to play on activation. */
   sound?: 'click' | 'back' | 'start' | 'none';
   ariaLabel?: string;
+  /** -1 keeps the button out of the Tab order: for a button shown during play, where Space and Enter must stay the jump keys. */
+  tabIndex?: number;
 }
 
-export function Button({ children, onClick, variant = 'ghost', size = 'md', disabled, class: cls, autoFocus, title, sound = 'click', ariaLabel }: ButtonProps) {
+export function Button({ children, onClick, variant = 'ghost', size = 'md', disabled, class: cls, autoFocus, title, sound = 'click', ariaLabel, tabIndex }: ButtonProps) {
   const { sound: play } = useApp();
   return (
     <button
@@ -27,6 +29,7 @@ export function Button({ children, onClick, variant = 'ghost', size = 'md', disa
       disabled={disabled}
       title={title}
       aria-label={ariaLabel}
+      tabIndex={tabIndex}
       data-autofocus={autoFocus ? '' : undefined}
       onPointerEnter={(e) => { if (e.pointerType === 'mouse' && !disabled) play('hover'); }}
       onClick={() => { if (sound !== 'none') play(sound); onClick?.(); }}

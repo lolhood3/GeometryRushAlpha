@@ -5,6 +5,7 @@ import {
 import { Button, FieldText, ScreenFrame, Segmented, Slider, Toggle } from '../components/controls.tsx';
 import { INTRO_AGAIN, INTRO_DONE, INTRO_LEVEL, introWanted } from '../../game/onboarding.ts';
 import { getLevel } from '../../game/levels/index.ts';
+import { copyText } from '../clipboard.ts';
 import { useApp, useArrowNav, useFrame, useGameState, useKey, useProfile } from '../context.ts';
 import { installApp, useAppStatus } from '../pwa.ts';
 import { Calibrator, OFFSET_MAX, OFFSET_MIN, formatMs } from './settings/calibrator.tsx';
@@ -129,6 +130,19 @@ function useFullscreen(): { supported: boolean; on: boolean; toggle: () => Promi
 
 const HELD_BY_MOTION = 'Held off by Reduced motion, in Accessibility.';
 
+/** Copies the rendering report: what to send along when the picture misbehaves on some device. */
+function ReportRow({ notify }: { notify: Notify }) {
+  const { game } = useApp();
+  return (
+    <Row>
+      <FieldText label="Rendering report" hint="Your graphics chip, frame timing and any display faults since the game opened. Copy it when reporting a problem with the picture." />
+      <Button variant="ghost" size="sm" onClick={() => {
+        void copyText(game.renderReport()).then((ok) => notify(ok ? { tone: 'ok', text: 'Rendering report copied.' } : { tone: 'error', text: 'The browser did not allow copying.' }));
+      }}>Copy</Button>
+    </Row>
+  );
+}
+
 /** Installing the game to the home screen, and whether it is saved for playing offline. */
 function AppRow({ notify }: { notify: Notify }) {
   const app = useAppStatus();
@@ -200,6 +214,7 @@ function VideoPane({ s, set, notify }: PaneProps) {
             onChange={() => { void fs.toggle().then((ok) => { if (!ok) notify({ tone: 'error', text: 'The browser did not allow fullscreen.' }); }); }} />
         )}
         <AppRow notify={notify} />
+        <ReportRow notify={notify} />
       </Group>
     </>
   );

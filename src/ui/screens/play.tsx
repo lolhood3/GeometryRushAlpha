@@ -57,7 +57,7 @@ function PauseMenu() {
             {/* A standard button like Restart and Settings. The "quiet" variant has no container until
                 it is hovered, which left this one looking like loose text in a column of buttons. */}
             <Button class="pause__exit" sound="back" onClick={() => app.leave('levels')}>Exit to levels</Button>
-            {st.coach && <Button variant="quiet" onClick={() => app.game.endIntro()}>Skip the intro</Button>}
+            {st.coach && <Button class="pause__skip" onClick={() => app.game.endIntro()}>Skip the intro</Button>}
           </div>
         )}
         {!settings && route.sections.length > 1 && (
@@ -378,7 +378,7 @@ export function PlayScreen() {
         )}
 
         {st.coach && playing && (
-          <Coach view={st.coach} jumpKey={jumpKey} beat={coachBeat} onSkip={() => { app.sound('back'); game.endIntro(); }} />
+          <Coach view={st.coach} jumpKey={jumpKey} beat={coachBeat} onSkip={() => game.endIntro()} />
         )}
 
         {st.cue && cueShown === st.cue.id && playing && !st.coach && (
@@ -467,7 +467,8 @@ function Coach({ view, jumpKey, beat, onSkip }: { view: IntroView; jumpKey: stri
       <span class="coach__steps" aria-label={`Step ${view.step + 1} of ${INTRO_STEPS.length}`}>
         {INTRO_STEPS.map((s, i) => <i key={s.id} class={i < view.step || (i === view.step && view.done) ? 'is-done' : i === view.step ? 'is-on' : ''} />)}
       </span>
-      <button type="button" class="coach__skip" tabIndex={-1} onClick={onSkip}>Skip</button>
+      {/* The standard small button. Kept out of the Tab order: focused, it would take Space and Enter, which are the jump keys. */}
+      <Button size="sm" sound="back" class="coach__skip" tabIndex={-1} ariaLabel="Skip the intro" onClick={onSkip}>Skip</Button>
     </div>
   );
 }
