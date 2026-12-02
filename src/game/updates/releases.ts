@@ -17,14 +17,16 @@ export const RELEASES: readonly Release[] = [
     date: '2026-12-01',
     category: 'Hotfix',
     era: 'v2',
-    description: 'Buttons that were drawn wrong, starting with the track list on a phone, and a pass over every control in the game: its frame, its size, and how it answers a pointer, a press and the keyboard.',
+    description: 'Buttons that were drawn wrong, starting with the track list on a phone, a results screen that did not fit a small screen, and a pass over every control in the game: its frame, its size, and how it answers a pointer, a press and the keyboard.',
     features: [],
     improvements: [
+      'On a phone each track tab shows how far you have got, or a tick once it is cleared, at the end of its progress line. Only the full-size track list showed it before',
       'Every control now answers a press. Menu rows, tabs, switches, table rows and the parts of the route dim for as long as they are held, where before only framed buttons showed it',
       'Keyboard focus shows on the tab or section that is already chosen, in the Garage, in Settings and on the route, where it used to be hidden',
       'A switch in Settings lights when the pointer is on its row, since the whole row presses it',
     ],
     fixes: [
+      'The results did not fit on a phone held sideways, or in a short laptop window: the buttons were below the edge of the screen and the panel had to be scrolled to reach them. There the panel is now two halves side by side, the run on the left and what to do next on the right, all on screen at once. On a tall screen a long list of rewards from a first clear scrolls in its place instead of pushing the buttons off',
       'Level select on a phone: the track tabs were of different heights, and a long name and its progress line ran out through the side of the tab. All tabs are now one size, wide enough for the name and its line of facts',
       'Back, Close, Cancel, Prev, Next, Levels and Race a run code were bare text until hovered, so they did not look like buttons. They have a frame of their own now, dimmer than a standard button, and the same hover, pressed and focus states as the rest',
       'Restore defaults and Reset keys in Settings were small faint text, too small for a finger. They are standard buttons',

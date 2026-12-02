@@ -182,9 +182,18 @@
   /* The rail turns into one row that scrolls sideways. Every tab is the same size: as tall as the tallest, and wide enough for the longest name and its line of facts. */
   .levels__rail { grid-auto-flow: column; grid-auto-columns: 214px; align-items: stretch; overflow-x: auto; scrollbar-width: none; padding-bottom: 4px; scroll-snap-type: x mandatory; }
   .levels__rail::-webkit-scrollbar { display: none; }
-  .level-tab { grid-template-columns: auto minmax(0, 1fr); scroll-snap-align: start; }
+  /* A tab here is too narrow for a column of its own for the percentage or the tick, so that sits at the end of the progress line:
+     the body's three lines become rows of the tab itself, and the last row is shared. */
+  .level-tab { grid-template-columns: auto minmax(0, 1fr) auto; column-gap: 0; row-gap: 4px; padding-top: 9px; padding-bottom: 9px; scroll-snap-align: start; }
   .level-tab:hover, .level-tab:focus-visible, .level-tab.is-on { transform: none; }
-  .level-tab__state { display: none; }
+  .level-tab__index { grid-column: 1; grid-row: 1 / span 3; margin-right: 14px; }
+  .level-tab__body { display: contents; }
+  .level-tab__name, .level-tab__meta { grid-column: 2 / -1; }
+  .level-tab .meter { grid-column: 2; grid-row: 3; }
+  /* One height for a percentage and for a tick, so a rail of cleared tracks is no taller than a rail of new ones. */
+  .level-tab__state { grid-column: 3; grid-row: 3; min-width: 0; height: 12px; align-content: center; margin-left: 8px; font-size: 11.5px; line-height: 1; }
+  .level-tab__state:empty { display: none; }
+  .level-tab__state svg { width: 12px; height: 12px; }
   .level-tab--daily { margin-top: 0; }
   .showcase { position: relative; grid-template-columns: 130px 1fr; align-items: center; }
   .showcase__stage { height: 120px; border-bottom: 0; border-right: 1px solid var(--line); }

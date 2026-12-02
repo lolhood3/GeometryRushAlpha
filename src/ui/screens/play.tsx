@@ -121,6 +121,8 @@ function Results({ result }: { result: RunResult }) {
   return (
     <div class="overlay results" ref={nav}>
       <div class="results__panel cut">
+        {/* Two groups: what happened, and what to do next. On a tall screen they are one column; on a phone held sideways they sit side by side. */}
+        <div class="results__main">
         <span class="eyebrow">{from ? `Practice from ${from.name}` : result.practice ? 'Practice clear' : isDaily ? (o.dailyStreak > 0 ? "Today's remix cleared" : 'Remix cleared again') : o.firstCompletion ? 'First clear' : 'Track cleared'}</span>
         <h2 class="results__title">{meta.name}</h2>
         <div class="results__stats">
@@ -159,6 +161,9 @@ function Results({ result }: { result: RunResult }) {
           </ul>
         )}
 
+        </div>
+
+        <div class="results__side">
         {(missing > 0 || open || closest) && (
           <div class="next" aria-label="What to go for next">
             <span class="next__k">Still to get</span>
@@ -227,6 +232,7 @@ function Results({ result }: { result: RunResult }) {
           )}
           {o.cosmetics.length > 0 && <Button onClick={() => app.leave('garage')}>Garage</Button>}
           {!(isDaily && !result.practice) && <Button variant="quiet" sound="back" onClick={() => app.leave('levels')}>Levels</Button>}
+        </div>
         </div>
       </div>
     </div>

@@ -42,3 +42,16 @@ test('a level tab keeps its name and progress line inside it', () => {
 test('a press shows on every control', () => {
   assert.ok(rules.some((r) => /^:where\(button:active/.test(r.selector) && /filter\s*:/.test(r.body)), 'the shared pressed state is missing');
 });
+
+test('a level tab shows its percentage or tick at every size', () => {
+  const hidden = rules.filter((r) => r.selector.split(',').some((x) => x.trim() === '.level-tab__state') && /display\s*:\s*none/.test(r.body));
+  assert.deepEqual(hidden.map((r) => r.selector), [], 'the state of a level tab is hidden somewhere');
+});
+
+test('the results panel is held to the height of the screen, and its lists are what give way', () => {
+  const capped = [...css.matchAll(/@media\s*([^{]+)\{((?:[^{}]|\{[^{}]*\})*)\}/g)].filter((m) => /\.results__panel\s*\{[^}]*max-height\s*:/.test(m[2]!)).map((m) => m[1]!.trim());
+  assert.ok(capped.some((q) => /min-height/.test(q)), 'no height limit on a tall screen');
+  assert.ok(capped.some((q) => /max-height/.test(q) && /min-width/.test(q)), 'no height limit on a short, wide screen');
+  assert.ok(value('.results__main > .rewards', 'flex').length > 0 && value('.results__side > .next', 'overflow-y').includes('auto'), 'the rewards and the goals must be able to shrink and scroll');
+});
+

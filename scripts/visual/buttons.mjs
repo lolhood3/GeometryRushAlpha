@@ -199,7 +199,9 @@ export function buttonAudit(selector, touch) {
       }
       // A column: members that share a left edge, one under the other.
       const lefts = new Set(list.map((c) => Math.round(c.r.left / 3)));
-      if (lefts.size === 1 && tops.size === list.length && flow.display.includes('grid')) {
+      // Not a column when the group is rows of buttons and one of these merely shares a row with a button of another kind.
+      const beside = (c) => seen.some((o) => o !== c && o.el.parentElement === c.el.parentElement && Math.abs(o.r.top - c.r.top) < 3);
+      if (lefts.size === 1 && tops.size === list.length && flow.display.includes('grid') && !list.some(beside)) {
         const ws = list.map((c) => c.r.width);
         if (Math.max(...ws) - Math.min(...ws) > 1.5) problems.push(`${list.length} controls in one column differ in width (${Math.round(Math.min(...ws))} to ${Math.round(Math.max(...ws))} px): ${list.slice(0, 3).map((c) => name(c.el)).join(', ')}`);
       }
