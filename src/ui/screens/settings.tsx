@@ -328,8 +328,8 @@ export function SettingsPanel({ sections = SECTIONS.map((x) => x.id), compact = 
                 <p class="set-pane__blurb">{info.blurb}</p>
               </div>
               {section !== 'data' && (
-                <button type="button" class="set-link" disabled={sectionIsDefault(s, section)}
-                  onClick={() => { app.sound('click'); restoreDefaults(section); }}>Restore defaults</button>
+                <Button variant="quiet" size="sm" class="set-pane__reset" disabled={sectionIsDefault(s, section)}
+                  onClick={() => restoreDefaults(section)}>Restore defaults</Button>
               )}
             </header>
             {section === 'audio' && <AudioPane {...props} />}

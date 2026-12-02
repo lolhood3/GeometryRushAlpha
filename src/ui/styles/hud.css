@@ -87,7 +87,15 @@
 .pause__panel--settings > .btn { justify-self: end; }
 
 .results { background: rgba(3, 4, 10, 0.6); }
-.results__panel { width: min(640px, 100%); gap: 16px; }
+.results__panel { width: min(640px, 100%); display: flex; flex-direction: column; gap: 16px; }
+/* Two groups: what happened, and what to do next. One column here; side by side on a screen with little height (below). */
+.results__main, .results__side { display: contents; }
+.results__main > *, .results__side > * { flex: none; }
+/* The two lists are what gives when a clear brings more than the screen holds: the rewards first, then what is still to get. Each scrolls in its place. */
+.results__main > .rewards { flex: 0 1000 auto; min-height: 76px; }
+.results__side > .next { flex: 0 1 auto; min-height: 44px; overflow-y: auto; scrollbar-width: thin; scrollbar-color: var(--line-2) transparent; touch-action: pan-y; }
+/* A tall screen: the panel is never taller than it, so the buttons are always on the screen. */
+@media (min-height: 761px) { .results__panel { max-height: 100%; } }
 .results__title { text-shadow: 0 0 50px color-mix(in srgb, var(--accent) 50%, transparent); }
 .results__stats { display: grid; grid-template-columns: 1.5fr repeat(3, 1fr); border: 1px solid var(--line); border-width: 1px 0; }
 .results__stats > div { padding: 14px 10px 14px 0; display: grid; gap: 6px; align-content: center; }
@@ -101,7 +109,7 @@
 .results__rank[data-rank='D'] .results__letter, .results__rank[data-rank='C'] .results__letter { color: var(--ink-2); text-shadow: none; }
 .results__note { color: var(--ink-3); font-size: 13px; }
 .rewards { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 1px; padding: 1px; max-height: min(34vh, 232px); overflow-y: auto; scrollbar-width: thin; scrollbar-color: var(--line-2) transparent; touch-action: pan-y; }
-.rewards li { display: grid; grid-template-columns: 16px 104px 1fr; align-items: center; gap: 10px; padding: 9px 12px; background: #0a0e1a; box-shadow: 0 0 0 1px var(--line); animation: reward 0.4s var(--ease) both; color: var(--gold); }
+.rewards li { display: grid; grid-template-columns: 16px 112px 1fr; align-items: center; gap: 10px; padding: 9px 12px; background: #0a0e1a; box-shadow: 0 0 0 1px var(--line); animation: reward 0.4s var(--ease) both; color: var(--gold); }
 .rewards i { font-family: var(--font-mono); font-size: 10.5px; letter-spacing: 0.14em; text-transform: uppercase; color: var(--ink-3); }
 .rewards b { color: var(--ink); font-weight: 550; font-size: 14px; }
 .rewards__dot { width: 7px; height: 7px; background: var(--gold); transform: rotate(45deg); justify-self: center; }
@@ -109,11 +117,13 @@
 .results__actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 4px; }
 .results__actions .btn--primary { flex: 1 1 100%; }
 
-@media (max-width: 560px) {
+/* Too narrow for four figures in a row: a narrow screen, or the left half of the panel where it is in two halves. */
+@media (max-width: 539px), (max-height: 760px) and (min-width: 540px) {
   .results__stats { grid-template-columns: 1fr 1fr; }
   .results__stats > div:nth-child(3) { border-left: 0; padding-left: 0; }
   .results__stats > div:nth-child(n + 3) { border-top: 1px solid var(--line); }
-  .rewards li { grid-template-columns: 16px 104px 1fr; }
+}
+@media (max-width: 560px) {
   .hud__title b { font-size: 11px; }
   .hud__pct { font-size: 16px; min-width: 44px; }
   .hud__streak { top: calc(62px + var(--safe-t)); }
@@ -121,11 +131,38 @@
   .hud__timing-bar { width: 92px; }
 }
 @media (max-height: 520px) {
+  .overlay { padding: calc(12px + var(--safe-t)) calc(16px + var(--safe-r)) calc(12px + var(--safe-b)) calc(16px + var(--safe-l)); }
   .results__panel, .pause__panel { gap: 8px; padding: 16px 20px; }
   .results__letter { font-size: 40px; }
   .results__panel { width: min(720px, 100%); }
   .results__panel h2 { font-size: clamp(22px, 7vh, 34px); }
   .rewards { max-height: 84px; }
+}
+/* Results on a screen with little height: a phone held sideways, a small laptop window. There is no room to stack
+   everything, so the panel is two halves: the run on the left, what to do next on the right, all of it on the screen at once.
+   The panel is never taller than the screen: when a clear brings more rewards than fit, the list of rewards scrolls and the
+   buttons stay where they are. (With less than 280 px to itself the panel keeps that much and the page behind it scrolls.) */
+@media (max-height: 760px) and (min-width: 540px) {
+  .results__panel { width: min(860px, 100%); max-height: max(100%, 280px); display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr); grid-template-rows: minmax(0, 1fr); gap: 0; }
+  .results__main, .results__side { display: flex; flex-direction: column; gap: 12px; min-width: 0; min-height: 0; }
+  .results__main { padding-right: 18px; }
+  .results__side { padding-left: 18px; border-left: 1px solid var(--line); }
+  .results__main > .rewards { min-height: 37px; max-height: none; grid-template-columns: minmax(0, 1fr); align-content: start; }
+  .rewards li { grid-template-columns: 16px auto minmax(0, 1fr); }
+  /* The buttons sit at the foot of their half, two to a row under the main one, like the pause menu. A long label goes onto two lines. */
+  .results__actions { margin-top: auto; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .results__actions .btn { min-width: 0; padding-block: 4px; white-space: normal; text-align: left; line-height: 1.25; }
+  .results__actions .btn--primary { grid-column: 1 / -1; }
+  .results__actions .btn:last-child:nth-child(even) { grid-column: 1 / -1; }
+}
+/* The same, tightened for a phone. */
+@media (max-height: 520px) and (min-width: 540px) {
+  .results__main, .results__side { gap: 8px; }
+  .results__stats > div { padding-top: 7px; padding-bottom: 7px; gap: 3px; }
+  .results__stats b { font-size: 18px; }
+  .results__letter { font-size: 34px; }
+  .results__note { font-size: 12.5px; line-height: 1.35; }
+  .rewards li { padding: 7px 10px; }
 }
 
 /* ── Guided intro ────────────────────────────────────────────────────────── */
@@ -167,6 +204,7 @@
 .route__part:focus-visible { box-shadow: inset 0 0 0 2px var(--ink); }
 .route__part.is-on { color: var(--accent-ink); background: var(--accent); box-shadow: none; }
 .route__part.is-on:not(:disabled):hover { color: var(--accent-ink); background: var(--accent); }
+.route__part.is-on:focus-visible { box-shadow: inset 0 0 0 2px var(--ink); }
 .route__part:disabled { cursor: default; }
 .route__part:disabled.is-on { color: var(--ink-3); background: rgba(255, 255, 255, 0.05); box-shadow: inset 0 0 0 1px var(--line); }
 .route__cap { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; min-height: 18px; font-size: 13px; color: var(--ink-2); }
@@ -203,7 +241,8 @@
 .next__bar { width: 84px; height: 3px; background: rgba(255, 255, 255, 0.12); }
 .next__bar i { display: block; height: 100%; background: var(--gold); }
 .next__go { display: inline-flex; align-items: center; gap: 6px; font-family: var(--font-display); font-weight: 700; font-size: 11px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--accent); white-space: nowrap; }
-@media (max-width: 560px) {
+/* No room for the figure beside each goal: a narrow screen, or half a panel on a phone held sideways. */
+@media (max-width: 539px), (max-height: 760px) and (min-width: 540px) and (max-width: 780px) {
   .next__row { grid-template-columns: 44px minmax(0, 1fr) auto; }
   .next__prog { display: none; }
 }
@@ -220,8 +259,8 @@
   .pause__panel:not(.pause__panel--settings) > .pause__actions:last-child { grid-column: 1 / -1; }
   .pause__panel h2 { font-size: clamp(22px, 7vh, 34px); }
   .pause__actions { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); grid-auto-flow: dense; }
-  .pause__actions .btn { min-width: 0; min-height: 40px; padding: 4px 12px; font-size: 11px; white-space: normal; text-align: left; line-height: 1.25; }
-  .pause__actions .btn--primary { grid-column: 1 / -1; min-height: 48px; padding: 4px 16px; font-size: 13px; }
+  .pause__actions .btn, .results__actions .btn { min-width: 0; min-height: 40px; padding: 4px 12px; font-size: 11px; white-space: normal; text-align: left; line-height: 1.25; }
+  .pause__actions .btn--primary, .results__actions .btn--primary { grid-column: 1 / -1; min-height: 48px; padding: 4px 16px; font-size: 13px; }
   .pause__actions .pause__wide { grid-column: 1 / -1; }
   /* Alone on the last row, Exit takes the whole row like the buttons above it. With Skip the intro after it, the two share the row. */
   .pause__actions .pause__exit:last-child { grid-column: 1 / -1; }

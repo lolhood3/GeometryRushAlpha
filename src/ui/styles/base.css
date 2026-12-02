@@ -9,6 +9,7 @@
   --ink-3: #6a7391;
   --line: rgba(255, 255, 255, 0.09);
   --line-2: rgba(255, 255, 255, 0.2);
+  --edge-quiet: rgba(255, 255, 255, 0.13);
   --panel: #0a0e1a;
   --panel-2: #10152a;
   --accent: #00e5ff;
@@ -45,6 +46,8 @@ h1, h2, h3, p, ul, dl, dd { margin: 0; padding: 0; }
 ul { list-style: none; }
 button { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; text-align: inherit; }
 button:disabled { cursor: default; }
+/* A press shows on every control, whatever it looks like at rest. No weight of its own, so a component with its own answer to a press (.btn, .icon-btn) keeps it. */
+:where(button:active:not(:disabled):not([aria-disabled='true'])) { filter: brightness(0.78); }
 i, em { font-style: normal; }
 kbd {
   font-family: var(--font-mono); font-size: 11px; line-height: 1; padding: 4px 6px; border: 1px solid var(--line-2);
@@ -61,12 +64,13 @@ kbd {
 }
 .eyebrow::before { content: ''; width: 18px; height: 1px; background: currentColor; }
 
-/* Chamfered panel with a hairline edge: the element is the edge, ::before the fill. */
-.cut {
+/* Chamfered panel with a hairline edge: the element is the edge, ::before the fill.
+   A border cannot do this: clip-path cuts it off at the corners and the slanted edges are left with no line. */
+.cut, .icon-btn {
   position: relative; isolation: isolate; background: var(--line-2);
   clip-path: polygon(0 0, calc(100% - var(--cut)) 0, 100% var(--cut), 100% 100%, var(--cut) 100%, 0 calc(100% - var(--cut)));
 }
-.cut::before {
+.cut::before, .icon-btn::before {
   content: ''; position: absolute; inset: 1px; z-index: -1; background: var(--panel);
   clip-path: polygon(0 0, calc(100% - var(--cut) + 0.4px) 0, 100% calc(var(--cut) - 0.4px), 100% 100%, calc(var(--cut) - 0.4px) 100%, 0 calc(100% - var(--cut) + 0.4px));
 }

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'preact/hooks';
 import {
   ACTIONS, bindKey, clearKey, defaultBindings, isBindable, keyLabel, sameBindings, type ActionId,
 } from '../../../game/progression/keys.ts';
-import { FieldText } from '../../components/controls.tsx';
+import { Button, FieldText } from '../../components/controls.tsx';
 import { useApp, useProfile } from '../../context.ts';
 import { Group, type Notify } from './parts.tsx';
 
@@ -92,7 +92,7 @@ export function KeyBindingsGroup({ notify }: { notify: Notify }) {
   const listeningFor = listen ? actionName(listen.action) : '';
   return (
     <Group title="Keyboard" aside={
-      <button type="button" class="set-link" disabled={isDefault} onClick={() => { app.sound('click'); resetKeys(); }}>Reset keys</button>
+      <Button variant="quiet" size="sm" class="set-pane__reset" disabled={isDefault} onClick={resetKeys}>Reset keys</Button>
     }>
       {ACTIONS.map((a) => {
         const bound = keys[a.id];

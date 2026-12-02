@@ -8,7 +8,10 @@
  *   - every control is on the screen, or inside something that scrolls to it;
  *   - no control is cut off by the edge of the panel it sits in;
  *   - a dialog covers the whole screen, fits inside it, and its buttons can be reached;
- *   - during play the stage is actually being drawn.
+ *   - during play the stage is actually being drawn;
+ *   - the pause menu and the results fit on the screen whole, with nothing left to scroll to;
+ *   - every button has a frame, holds its label, and can be pressed (scripts/visual/buttons.mjs);
+ *   - the controls a scene is there to show are on the screen.
  *
  *   npm run visual                     every size, every scene
  *   npm run visual -- --size phone     one size (desktop, phone, phone-small)
@@ -28,11 +31,14 @@
 import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import puppeteer from 'puppeteer-core';
+import { buttonAudit, CONTROLS, stateAudit } from './visual/buttons.mjs';
 import { fresh, mid } from './visual/profiles.mjs';
 
 const { REPLAYS } = await import('../src/game/levels/replays.ts');
 const { getLevel } = await import('../src/game/levels/index.ts');
 const { encodeRun, runRef, runSignature } = await import('../src/game/replay/code.ts');
+const { Sim } = await import('../src/game/sim/sim.ts');
+const { GHOST_KEY, levelSignature } = await import('../src/game/progression/ghosts.ts');
 
 const SIZES = {
   desktop: { width: 1366, height: 768 },
@@ -40,6 +46,26 @@ const SIZES = {
   'phone-small': { width: 667, height: 375, touch: true },
 };
 const SAVE_KEY = 'geometry_rush_v2_profile';
+/** The reference run of a track, in the shape the game keeps a player's best run in. With it the results offer "Watch best run". */
+const bestRunOf = (id) => {
+  const level = getLevel(id);
+  const sim = new Sim(level);
+  const toggles = REPLAYS[id];
+  let i = 0;
+  let held = false;
+  while (!sim.dead && !sim.won && sim.tick < 200000) {
+    while (i < toggles.length && toggles[i] <= sim.tick) { held = !held; i++; }
+    sim.setInput(held);
+    sim.step();
+  }
+  if (!sim.won) throw new Error(`the reference run of ${id} does not clear it; run npm run replays`);
+  const gaps = [];
+  let prev = 0;
+  for (const tick of toggles) { gaps.push(tick - prev); prev = tick; }
+  return { sig: levelSignature(level), p: 100, c: true, s: 1, n: sim.tick, t: gaps };
+};
+/** Best runs for the tracks the part-way profile has cleared. */
+const BEST_RUNS = JSON.stringify({ v: 1, ghosts: { genesis: bestRunOf('genesis'), velocity: bestRunOf('velocity') } });
 
 const args = process.argv.slice(2);
 const opt = (name) => { const i = args.indexOf(`--${name}`); return i >= 0 ? args[i + 1] : undefined; };
@@ -129,6 +155,15 @@ function audit(playing) {
       if (q.width > 1 && (q.top < r.top - 1 || q.bottom > Math.min(H, r.bottom) + 1)) problems.push(`dialog button ${name(b)} cannot be reached`);
     }
   }
+  // The pause menu and the results are one screenful: all of the panel shows, and there is nothing to scroll to.
+  // (A window under 540 px wide is not a phone held sideways; there the page behind the panel scrolls.)
+  for (const o of document.querySelectorAll('.overlay')) {
+    const panel = o.querySelector('.pause__panel, .results__panel');
+    if (!panel || !shown(o) || W < 540) continue;
+    const r = panel.getBoundingClientRect();
+    const what = panel.classList.contains('results__panel') ? 'the results panel' : 'the pause menu';
+    if (o.scrollHeight > o.clientHeight + 1 || r.top < -1 || r.bottom > H + 1) problems.push(`${what} does not fit on the screen: it needs ${Math.round(Math.max(r.height, o.scrollHeight))} px of height and the screen has ${H}`);
+  }
   if (playing) {
     const g = window.__gr;
     if (!(g.live.instances > 0)) problems.push('nothing is being drawn on the stage');
@@ -149,6 +184,17 @@ const clickText = async (page, selector, text) => {
   }, selector, text);
   if (!ok) throw new Error(`nothing matching "${text}" in ${selector}`);
   await sleep(500);
+};
+/** Presses a control where it is drawn: a mouse click, or a tap on a touch screen. */
+const press = async (page, selector) => {
+  const at = await page.evaluate((selector) => {
+    const el = document.querySelector(selector);
+    if (!el) return null;
+    const r = el.getBoundingClientRect();
+    return [r.left + r.width / 2, r.top + r.height / 2];
+  }, selector);
+  if (!at) throw new Error(`nothing matching ${selector} to press`);
+  if (page.viewport()?.hasTouch) await page.touchscreen.tap(at[0], at[1]); else await page.mouse.click(at[0], at[1]);
 };
 const back = async (page) => { await page.keyboard.press('Escape'); await sleep(700); };
 /** Plays the stored reference run on the live game up to `beat`, then stops the frame so it can be looked at. */
@@ -244,7 +290,11 @@ const SCENES = [
     // Nobody at the controls: the first spike ends the run.
     await start(page, 'genesis'); await page.waitForSelector('.death', { timeout: 30000 }); await sleep(900); await shot('play-crash', { playing: true });
     await leave(page);
-    await start(page, 'genesis', true); await playTo(page, 'genesis', 20); await shot('play-practice', { playing: true });
+    await start(page, 'genesis', true); await playTo(page, 'genesis', 20); await shot('play-practice', { playing: true, expect: ['.hud__pause', '.hud__practice .icon-btn:not(:disabled)'] });
+    await leave(page);
+    // Practice with no checkpoint yet: the button that removes one is there, and off.
+    await start(page, 'genesis', true); await page.evaluate(() => { const g = window.__gr; g.loop.stop(); g.transport.stop(0); });
+    await shot('play-practice-start', { playing: true, expect: ['.hud__pause', '.hud__practice .icon-btn:disabled'] });
     await leave(page);
   }],
   ['play-modes', async (page, shot) => {
@@ -255,7 +305,58 @@ const SCENES = [
   }],
   ['results', async (page, shot) => {
     await start(page, 'genesis'); await playTo(page, 'genesis', 126.5); await resume(page);
-    await page.waitForSelector('.results__panel', { timeout: 30000 }); await sleep(1500); await shot('results', { playing: true });
+    await page.waitForSelector('.results__panel', { timeout: 30000 }); await sleep(1500); await shot('results', { playing: true, expect: ['.results__actions .btn--primary', '.results__watch'] });
+    // The best run played back: the two ways out of it are the only controls.
+    await press(page, '.results__watch');
+    await page.waitForSelector('.hud__watch', { timeout: 8000 }); await sleep(2500);
+    await shot('watch', { playing: true, expect: ['.hud__pause[aria-label="Back to results"]', '.hud__watch .btn'] });
+    await press(page, '.hud__watch .btn');
+    await page.waitForSelector('.results__panel', { timeout: 8000 }); await sleep(600);
+    await shot('watch-back', { playing: true, expect: ['.results__watch'] });
+    await leave(page);
+  }],
+  // The fullest the results get: a first clear, with every reward and every button.
+  ['results-first', async (page, shot, open) => {
+    await open(fresh);
+    await start(page, 'genesis'); await playTo(page, 'genesis', 126.5); await resume(page);
+    await page.waitForSelector('.results__panel', { timeout: 30000 }); await sleep(1800); await shot('results-first', { playing: true, expect: ['.results__actions .btn--primary', '.rewards'] });
+    await leave(page);
+    await open(mid);
+  }],
+  ['results-practice', async (page, shot) => {
+    await start(page, 'genesis', true); await playTo(page, 'genesis', 126.5); await resume(page);
+    await page.waitForSelector('.results__panel', { timeout: 30000 }); await sleep(1500); await shot('results-practice', { playing: true, expect: ['.results__actions .btn--primary', '.results__note'] });
+    await leave(page);
+  }],
+  // Every state of every kind of control, screen by screen. Last, because pressing and focusing leaves things selected.
+  ['states', async (page, shot) => {
+    await shot.states('states-menu');
+    await clickText(page, '.menu-item', 'levels'); await shot.states('states-levels');
+    await page.evaluate(() => document.querySelector('[data-challenges]')?.click()); await sleep(500); await shot.states('states-levels-challenges');
+    await back(page); await back(page);
+    await clickText(page, '.menu-item', 'garage'); await shot.states('states-garage'); await back(page);
+    await clickText(page, '.menu-item', 'records'); await shot.states('states-records');
+    await page.evaluate(() => document.querySelectorAll('[role="tab"]')[1]?.click()); await sleep(600); await shot.states('states-records-tab');
+    await back(page);
+    await clickText(page, '.menu-item', 'updates'); await shot.states('states-updates'); await back(page);
+    await clickText(page, '.menu-item', 'settings');
+    const panes = await page.evaluate(() => document.querySelectorAll('.set-nav__item').length);
+    for (let i = 0; i < panes; i++) {
+      await page.evaluate((i) => document.querySelectorAll('.set-nav__item')[i].click(), i); await sleep(600);
+      await shot.states(`states-settings-${i + 1}`);
+    }
+    await clickText(page, 'button', '^reset$'); await shot.states('states-settings-reset'); await back(page);
+    await back(page);
+    await clickText(page, '.menu-item', 'credits'); await shot.states('states-credits'); await back(page);
+    await start(page, 'genesis'); await page.keyboard.press('Escape'); await page.waitForSelector('.pause__panel', { timeout: 8000 }); await shot.states('states-pause');
+    await leave(page);
+    await start(page, 'genesis'); await playTo(page, 'genesis', 126.5); await resume(page);
+    await page.waitForSelector('.results__panel', { timeout: 30000 }); await sleep(1500); await shot.states('states-results');
+    await press(page, '.results__watch'); await page.waitForSelector('.hud__watch', { timeout: 8000 }); await sleep(1500);
+    await page.evaluate(() => { const g = window.__gr; g.loop.stop(); g.transport.stop(0); });
+    await shot.states('states-watch');
+    await leave(page);
+    await start(page, 'genesis', true); await playTo(page, 'genesis', 20); await shot.states('states-practice');
     await leave(page);
   }],
 ];
@@ -278,16 +379,46 @@ async function visit(browser, base, sizeName, report) {
   const shot = async (name, o = {}) => {
     await settle(page);
     const problems = await page.evaluate(audit, !!o.playing);
+    problems.push(...await page.evaluate(buttonAudit, CONTROLS, !!size.touch));
+    // What the scene is there to show has to be there: a check that finds nothing passes for the wrong reason.
+    for (const selector of o.expect ?? []) {
+      const found = await page.evaluate((selector) => {
+        const el = document.querySelector(selector);
+        if (!el) return 'is not on the page';
+        const r = el.getBoundingClientRect();
+        if (r.width < 2 || r.height < 2 || r.right < 0 || r.bottom < 0 || r.left > innerWidth || r.top > innerHeight) return 'is not on the screen';
+        const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+        return top && (top === el || el.contains(top)) ? '' : 'is covered';
+      }, selector);
+      if (found) problems.push(`${selector}, which this scene is for, ${found}`);
+    }
+    for (const n of noise.splice(0)) problems.push(`console: ${n}`);
+    await page.screenshot({ path: join(dir, `${name}.png`) });
+    record(name, problems);
+  };
+  /** Hover, press and keyboard focus on the controls now on screen. A mouse is needed, so phones are left out. */
+  shot.states = async (name) => {
+    if (size.touch) return;
+    await settle(page);
+    // The first Tab tells the browser a keyboard is in use, so focus given after it is drawn as keyboard focus.
+    // During a run nothing takes the Tab key (the buttons of the play screen are for a pointer), so Tab would
+    // leave the page, and a game that loses the keyboard pauses. There is no keyboard focus to check there.
+    const tabStop = await page.evaluate(() => [...document.querySelectorAll('button, input, select, textarea, a[href], [tabindex]')]
+      .some((el) => el.tabIndex >= 0 && !el.disabled && el.getClientRects().length > 0));
+    if (tabStop) await page.keyboard.press('Tab');
+    const { problems, checked } = await stateAudit(page, CONTROLS, sleep);
+    if (!checked) problems.push('no control was found to check');
     for (const n of noise.splice(0)) problems.push(`console: ${n}`);
     await page.screenshot({ path: join(dir, `${name}.png`) });
     record(name, problems);
   };
   const open = async (profile) => {
-    await page.evaluateOnNewDocument((key, value) => {
+    await page.evaluateOnNewDocument((key, value, runsKey, runs) => {
       if (sessionStorage.getItem('visual-seeded')) return;
       sessionStorage.setItem('visual-seeded', '1');
       if (value) localStorage.setItem(key, value); else localStorage.removeItem(key);
-    }, SAVE_KEY, profile ? JSON.stringify(profile) : null);
+      if (runs) localStorage.setItem(runsKey, runs); else localStorage.removeItem(runsKey);
+    }, SAVE_KEY, profile ? JSON.stringify(profile) : null, GHOST_KEY, profile ? BEST_RUNS : null);
     await page.goto(base, { waitUntil: 'load' });
     await page.waitForSelector('.title', { timeout: 60000 });
     await sleep(1500);
@@ -301,6 +432,12 @@ async function visit(browser, base, sizeName, report) {
     await sleep(1200);
   };
   const wanted = (name) => !only || name.includes(only);
+  /** Starts the game again as another player and goes in as far as the menu. */
+  const reopen = async (profile) => {
+    await page.evaluate(() => sessionStorage.removeItem('visual-seeded'));
+    await open(profile);
+    await enter();
+  };
 
   // A player part-way through the game.
   await open(mid);
@@ -309,7 +446,7 @@ async function visit(browser, base, sizeName, report) {
   for (const [name, scene] of SCENES) {
     if (!wanted(name)) continue;
     try {
-      await scene(page, shot);
+      await scene(page, shot, reopen);
     } catch (e) {
       await page.screenshot({ path: join(dir, `${name}-stuck.png`) }).catch(() => {});
       record(`${name}-stuck`, [`the script could not get through this scene: ${String(e.message ?? e).split('\n')[0]}`, ...noise.splice(0).map((n) => `console: ${n}`)]);

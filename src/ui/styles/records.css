@@ -124,14 +124,14 @@ button.trk__row:hover .trk__go, button.trk__row:focus-visible .trk__go { opacity
 }
 .ach-bar__total { font-size: 12px; color: var(--ink-3); }
 .ach-bar__total b { color: var(--gold); font-weight: 500; }
-.ach-filter { margin-left: auto; display: flex; gap: 2px; }
+.ach-filter { margin-left: auto; display: flex; gap: 4px; }
 .ach-filter__item {
-  display: inline-flex; align-items: center; gap: 8px; min-height: 34px; padding: 0 12px; border: 1px solid transparent;
+  display: inline-flex; align-items: center; gap: 8px; min-height: 34px; padding: 0 12px; border: 1px solid var(--line);
   font-family: var(--font-display); font-weight: 700; font-size: 10.5px; letter-spacing: 0.06em; text-transform: uppercase; color: var(--ink-3);
   white-space: nowrap; transition: color 0.18s ease, background 0.18s ease, border-color 0.18s ease;
 }
 .ach-filter__item i { font-weight: 500; font-size: 10.5px; color: var(--ink-3); }
-.ach-filter__item:hover { color: var(--ink); }
+.ach-filter__item:hover, .ach-filter__item:focus-visible { color: var(--ink); border-color: var(--line-2); }
 .ach-filter__item.is-on { color: var(--ink); border-color: var(--line-2); background: color-mix(in srgb, var(--accent) 8%, transparent); }
 .ach-filter__item.is-on i { color: var(--accent); }
 .ach-filter__item:focus-visible { outline-offset: -2px; }
@@ -231,7 +231,7 @@ button.trk__row:hover .trk__go, button.trk__row:focus-visible .trk__go { opacity
 .dialog--ach > .dialog__body, .dialog--track > .dialog__body { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; display: block; padding-right: 4px; }
 .dialog--ach > .dialog__head, .dialog--track > .dialog__head, .dialog--ach > .dialog__actions, .dialog--track > .dialog__actions { flex: none; }
 .dialog--ach-completed .eyebrow { color: var(--gold); }
-.dialog__step { margin-right: auto; display: inline-flex; align-items: center; gap: 2px; }
+.dialog__step { margin-right: auto; display: inline-flex; align-items: center; gap: 8px; }
 .dialog__at { min-width: 44px; text-align: center; font-size: 11px; color: var(--ink-3); }
 
 .ach-detail { display: grid; gap: 14px; animation: fade 0.22s ease both; }

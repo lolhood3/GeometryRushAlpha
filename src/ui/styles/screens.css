@@ -55,12 +55,13 @@
 /* ── Level select ────────────────────────────────────────────────────────── */
 .levels__grid { display: grid; grid-template-columns: minmax(260px, 340px) minmax(0, 1fr); gap: clamp(16px, 3vw, 40px); align-items: start; min-height: 100%; }
 .levels__rail { display: grid; gap: 6px; }
-.level-tab { --tab: var(--accent); position: relative; display: grid; grid-template-columns: auto 1fr auto; gap: 14px; align-items: center; padding: 12px 14px 12px 16px; border: 1px solid var(--line); background: rgba(8, 11, 20, 0.66); transition: all 0.2s var(--ease); }
+.level-tab { --tab: var(--accent); position: relative; display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 14px; align-items: center; padding: 12px 14px 12px 16px; border: 1px solid var(--line); background: rgba(8, 11, 20, 0.66); transition: all 0.2s var(--ease); }
 .level-tab::before { content: ''; position: absolute; left: -1px; top: -1px; bottom: -1px; width: 3px; background: var(--tab); transform: scaleY(0.25); opacity: 0.5; transition: all 0.25s var(--ease); }
 .level-tab__index { font-family: var(--font-display); font-weight: 900; font-size: 22px; color: transparent; -webkit-text-stroke: 1px var(--ink-3); letter-spacing: -0.02em; transition: all 0.2s ease; }
-.level-tab__body { display: grid; gap: 4px; min-width: 0; }
-.level-tab__name { font-family: var(--font-display); font-weight: 700; font-size: 14px; text-transform: uppercase; letter-spacing: 0.04em; }
-.level-tab__meta { color: var(--ink-3); font-size: 12px; display: flex; align-items: center; gap: 5px; }
+/* One column that may shrink: left to itself the column is as wide as the name, and the name and the progress line run out of the tab. */
+.level-tab__body { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; min-width: 0; text-align: left; }
+.level-tab__name { font-family: var(--font-display); font-weight: 700; font-size: 14px; text-transform: uppercase; letter-spacing: 0.04em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.level-tab__meta { color: var(--ink-3); font-size: 12px; display: flex; align-items: center; gap: 5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .level-tab .meter span { background: var(--tab); box-shadow: none; }
 .level-tab__state { color: var(--tab); font-size: 12px; min-width: 34px; text-align: right; display: grid; justify-items: end; }
 .level-tab:hover, .level-tab:focus-visible { border-color: var(--line-2); outline: none; transform: translate3d(4px, 0, 0); }
@@ -178,12 +179,22 @@
 @media (max-width: 860px) {
   .levels__grid, .garage__grid { grid-template-columns: 1fr; }
   .levels__grid { min-height: 0; align-content: start; }
-  .levels__rail { align-items: start; }
-  .levels__rail { grid-auto-flow: column; grid-auto-columns: minmax(168px, 44%); overflow-x: auto; scrollbar-width: none; padding-bottom: 4px; scroll-snap-type: x mandatory; }
+  /* The rail turns into one row that scrolls sideways. Every tab is the same size: as tall as the tallest, and wide enough for the longest name and its line of facts. */
+  .levels__rail { grid-auto-flow: column; grid-auto-columns: 214px; align-items: stretch; overflow-x: auto; scrollbar-width: none; padding-bottom: 4px; scroll-snap-type: x mandatory; }
   .levels__rail::-webkit-scrollbar { display: none; }
-  .level-tab { scroll-snap-align: start; }
+  /* A tab here is too narrow for a column of its own for the percentage or the tick, so that sits at the end of the progress line:
+     the body's three lines become rows of the tab itself, and the last row is shared. */
+  .level-tab { grid-template-columns: auto minmax(0, 1fr) auto; column-gap: 0; row-gap: 4px; padding-top: 9px; padding-bottom: 9px; scroll-snap-align: start; }
   .level-tab:hover, .level-tab:focus-visible, .level-tab.is-on { transform: none; }
-  .level-tab__state { display: none; }
+  .level-tab__index { grid-column: 1; grid-row: 1 / span 3; margin-right: 14px; }
+  .level-tab__body { display: contents; }
+  .level-tab__name, .level-tab__meta { grid-column: 2 / -1; }
+  .level-tab .meter { grid-column: 2; grid-row: 3; }
+  /* One height for a percentage and for a tick, so a rail of cleared tracks is no taller than a rail of new ones. */
+  .level-tab__state { grid-column: 3; grid-row: 3; min-width: 0; height: 12px; align-content: center; margin-left: 8px; font-size: 11.5px; line-height: 1; }
+  .level-tab__state:empty { display: none; }
+  .level-tab__state svg { width: 12px; height: 12px; }
+  .level-tab--daily { margin-top: 0; }
   .showcase { position: relative; grid-template-columns: 130px 1fr; align-items: center; }
   .showcase__stage { height: 120px; border-bottom: 0; border-right: 1px solid var(--line); }
   .showcase__info { min-height: 0; }

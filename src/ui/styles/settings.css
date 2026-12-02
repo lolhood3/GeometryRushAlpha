@@ -18,8 +18,9 @@
 .set-nav__label { font-family: var(--font-display); font-weight: 650; font-size: 12.5px; letter-spacing: 0.1em; text-transform: uppercase; white-space: nowrap; color: var(--ink-2); transition: color 0.16s ease; }
 .set-nav__item:hover .set-nav__label, .set-nav__item:focus-visible .set-nav__label, .set-nav__item.is-on .set-nav__label { color: var(--ink); }
 .set-nav__note { grid-column: 2; font-size: 12px; color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.set-nav__item:hover, .set-nav__item:focus-visible { color: var(--ink); outline: none; }
-.set-nav__item:focus-visible { background: rgba(255, 255, 255, 0.045); }
+.set-nav__item:hover, .set-nav__item:focus-visible { color: var(--ink); }
+/* The outline, not a fill: the chosen section has a fill of its own and would hide one. */
+.set-nav__item:focus-visible { outline-offset: -2px; }
 .set-nav__item.is-on { color: var(--ink); background: linear-gradient(90deg, color-mix(in srgb, var(--accent) 10%, transparent), transparent 88%); }
 .set-nav__item.is-on::before { transform: scaleY(1); }
 .set-nav__item.is-on .set-nav__n { color: var(--accent); }
@@ -39,9 +40,7 @@
 .set-pane__head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; padding-bottom: 6px; }
 .set-pane__title { font-family: var(--font-display); font-weight: 800; font-size: clamp(17px, 2vw, 21px); line-height: 1.1; letter-spacing: -0.01em; text-transform: uppercase; }
 .set-pane__blurb { margin-top: 3px; color: var(--ink-2); font-size: 13.5px; }
-.set-link { flex: none; padding: 6px 0; font-family: var(--font-mono); font-size: 10.5px; letter-spacing: 0.14em; text-transform: uppercase; color: var(--ink-2); white-space: nowrap; transition: color 0.15s ease; }
-.set-link:hover:not(:disabled), .set-link:focus-visible { color: var(--accent); outline: none; text-decoration: underline; text-underline-offset: 4px; }
-.set-link:disabled { color: var(--ink-3); opacity: 0.55; }
+.set-pane__reset { flex: none; }
 
 /* ── Groups ──────────────────────────────────────────────────────────────── */
 .set-group { margin-top: clamp(12px, 2.2vh, 20px); }
@@ -72,8 +71,8 @@
 /* Slider: − track + value. The fill runs between --x0 and --x1; --m (0..1) marks the default. */
 .slider { --fill: var(--accent); display: grid; grid-template-columns: 28px minmax(0, 1fr) 28px 64px; align-items: center; gap: 4px; width: min(388px, 46vw); }
 .slider.is-dim { --fill: var(--ink-3); }
-.slider__step { width: 28px; height: 28px; display: grid; place-items: center; font-family: var(--font-mono); font-size: 15px; line-height: 1; color: var(--ink-3); border: 1px solid transparent; touch-action: manipulation; transition: color 0.12s ease, border-color 0.12s ease, background 0.12s ease; }
-.slider__step:hover:not(:disabled) { color: var(--ink); border-color: var(--line-2); }
+.slider__step { width: 28px; height: 28px; display: grid; place-items: center; font-family: var(--font-mono); font-size: 15px; line-height: 1; color: var(--ink-2); border: 1px solid var(--line); touch-action: manipulation; transition: color 0.12s ease, border-color 0.12s ease, background 0.12s ease; }
+.slider__step:hover:not(:disabled), .slider__step:focus-visible { color: var(--ink); border-color: var(--accent); outline: none; }
 .slider__step:active:not(:disabled) { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
 .slider__step:disabled { opacity: 0.3; }
 .slider__track { position: relative; display: flex; align-items: center; height: 32px; min-width: 0; }
@@ -98,6 +97,8 @@
 .toggle.is-on .toggle__text { color: var(--accent); }
 .toggle.is-on .toggle__track { border-color: color-mix(in srgb, var(--accent) 70%, transparent); background: color-mix(in srgb, var(--accent) 13%, transparent); }
 .toggle.is-on .toggle__knob { transform: translateX(22px); background: var(--accent); }
+/* The whole row is the switch's press area, so the row lights the switch. */
+.field--press:not(.is-locked):hover .toggle__track, .toggle:hover:not([aria-disabled='true']) .toggle__track { border-color: var(--accent); }
 .toggle:focus-visible { outline: none; }
 .toggle:focus-visible .toggle__track { outline: 2px solid var(--accent); outline-offset: 3px; }
 .toggle[aria-disabled='true'] { cursor: not-allowed; opacity: 0.45; }
@@ -238,7 +239,7 @@
 @media (max-height: 520px) {
   .settings { --rail: 180px; gap: clamp(14px, 2.4vw, 24px); }
   .set-nav { padding-right: 10px; }
-  .set-nav__item { padding: 8px 6px 8px 13px; grid-template-columns: 20px minmax(0, 1fr); column-gap: 6px; }
+  .set-nav__item { min-height: 36px; align-content: center; padding: 8px 6px 8px 13px; grid-template-columns: 20px minmax(0, 1fr); column-gap: 6px; }
   .set-nav__label { font-size: 10.5px; }
   .set-nav__note { display: none; }
   .set-nav__foot { padding: 10px 6px 0 13px; font-size: 9.5px; }
