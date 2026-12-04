@@ -3,6 +3,7 @@ import { Shape, type Renderer } from '../../engine/gfx/renderer.ts';
 import { BUCKET, Gate, Kind, Orb, Pad, Style } from '../sim/constants.ts';
 import { beatAtX, xAtBeat, type Level, type Obj } from '../sim/level.ts';
 import { sawCenter } from '../sim/sim.ts';
+import { gateLayout, type GateLayout } from './gates.ts';
 import type { Palette } from './theme.ts';
 
 const YELLOW: RGB = [1, 0.86, 0.26];
@@ -51,11 +52,14 @@ export class WorldRenderer {
   private seen = new Int32Array(0);
   private stamp = 0;
   private level: Level | null = null;
+  /** Where each gate is drawn, by object id: gates that act at the same place stand side by side (see gates.ts). */
+  private gates: GateLayout = { x: new Float64Array(0), y: new Float64Array(0) };
 
   draw(r: Renderer, v: WorldView): void {
     const L = v.level;
     if (this.level !== L) {
       this.level = L;
+      this.gates = gateLayout(L);
       this.seen = new Int32Array(L.objs.length);
       this.stamp = 0;
     }
@@ -129,8 +133,9 @@ export class WorldRenderer {
     }
 
     // ── Pass 3: interactive objects ──────────────────────────────────────
+    // One bucket more on each side: a gate in a row is drawn up to two frames from the place it is filed under.
     stamp = ++this.stamp;
-    for (let b = b0; b <= b1; b++) {
+    for (let b = Math.max(0, b0 - 1); b <= Math.min(nb - 1, b1 + 1); b++) {
       const list = L.buckets[b];
       for (let i = 0; i < list.length; i++) {
         const o = L.objs[list[i]];
@@ -198,58 +203,60 @@ export class WorldRenderer {
   }
 
   private gate(r: Renderer, o: Obj, v: WorldView): void {
+    const gx = this.gates.x[o.id];
+    const gy = this.gates.y[o.id];
     const col = gateColor(o.sub, o.v);
     const line = pack(col);
     const breathe = 0.5 + v.pulse * 0.4;
-    r.shape(Shape.Box, o.x, o.y, 0.6, 1.5, 0, pack(col, 0.07), line, 0.09, 0.9, breathe, 0.32);
+    r.shape(Shape.Box, gx, gy, 0.6, 1.5, 0, pack(col, 0.07), line, 0.09, 0.9, breathe, 0.32);
     const ic = pack(col, 0.95);
     if (o.sub === Gate.Dual || o.sub === Gate.Solo) {
       // The twin's half of the gate, reflected in the mirror line.
-      const my = 2 * o.v - o.y;
-      r.shape(Shape.Box, o.x, my, 0.6, 1.5, 0, pack(col, 0.07), line, 0.09, 0.9, breathe, 0.32);
-      for (const y of [o.y, my]) {
-        r.shape(Shape.Box, o.x, y + 0.2, 0.13, 0.13, 0, o.sub === Gate.Dual || y === o.y ? ic : 0, line, 0.04, 0.2, 0.4, 0.03);
-        r.shape(Shape.Box, o.x, y, 0.3, 0.025, 0, ic, 0);
-        r.shape(Shape.Box, o.x, y - 0.2, 0.13, 0.13, 0, o.sub === Gate.Dual || y !== o.y ? ic : 0, line, 0.04, 0.2, 0.4, 0.03);
+      const my = 2 * o.v - gy;
+      r.shape(Shape.Box, gx, my, 0.6, 1.5, 0, pack(col, 0.07), line, 0.09, 0.9, breathe, 0.32);
+      for (const y of [gy, my]) {
+        r.shape(Shape.Box, gx, y + 0.2, 0.13, 0.13, 0, o.sub === Gate.Dual || y === gy ? ic : 0, line, 0.04, 0.2, 0.4, 0.03);
+        r.shape(Shape.Box, gx, y, 0.3, 0.025, 0, ic, 0);
+        r.shape(Shape.Box, gx, y - 0.2, 0.13, 0.13, 0, o.sub === Gate.Dual || y !== gy ? ic : 0, line, 0.04, 0.2, 0.4, 0.03);
       }
       return;
     }
     switch (o.sub) {
       case Gate.Mini:
         // A small body between two arrows closing in on it.
-        r.shape(Shape.Box, o.x, o.y, 0.1, 0.1, 0, ic, line, 0, 0.2, 0.4, 0.02);
-        r.shape(Shape.Tri, o.x, o.y + 0.4, 0.16, 0.11, Math.PI, ic, line, 0, 0.2, 0.4);
-        r.shape(Shape.Tri, o.x, o.y - 0.4, 0.16, 0.11, 0, ic, line, 0, 0.2, 0.4);
+        r.shape(Shape.Box, gx, gy, 0.1, 0.1, 0, ic, line, 0, 0.2, 0.4, 0.02);
+        r.shape(Shape.Tri, gx, gy + 0.4, 0.16, 0.11, Math.PI, ic, line, 0, 0.2, 0.4);
+        r.shape(Shape.Tri, gx, gy - 0.4, 0.16, 0.11, 0, ic, line, 0, 0.2, 0.4);
         break;
       case Gate.Big:
         // A full-size body between two arrows pushing outwards.
-        r.shape(Shape.Box, o.x, o.y, 0.2, 0.2, 0, ic, line, 0, 0.2, 0.4, 0.04);
-        r.shape(Shape.Tri, o.x, o.y + 0.48, 0.16, 0.11, 0, ic, line, 0, 0.2, 0.4);
-        r.shape(Shape.Tri, o.x, o.y - 0.48, 0.16, 0.11, Math.PI, ic, line, 0, 0.2, 0.4);
+        r.shape(Shape.Box, gx, gy, 0.2, 0.2, 0, ic, line, 0, 0.2, 0.4, 0.04);
+        r.shape(Shape.Tri, gx, gy + 0.48, 0.16, 0.11, 0, ic, line, 0, 0.2, 0.4);
+        r.shape(Shape.Tri, gx, gy - 0.48, 0.16, 0.11, Math.PI, ic, line, 0, 0.2, 0.4);
         break;
       case Gate.Cube:
-        r.shape(Shape.Box, o.x, o.y, 0.2, 0.2, 0, ic, line, 0, 0.2, 0.4, 0.04);
+        r.shape(Shape.Box, gx, gy, 0.2, 0.2, 0, ic, line, 0, 0.2, 0.4, 0.04);
         break;
       case Gate.Ship:
-        r.shape(Shape.Tri, o.x, o.y, 0.17, 0.26, -Math.PI / 2, ic, line, 0, 0.2, 0.4, 0.02);
+        r.shape(Shape.Tri, gx, gy, 0.17, 0.26, -Math.PI / 2, ic, line, 0, 0.2, 0.4, 0.02);
         break;
       case Gate.Wave:
-        r.shape(Shape.Tri, o.x - 0.1, o.y + 0.1, 0.13, 0.13, -Math.PI / 4 - Math.PI / 2, ic, line, 0, 0.2, 0.4);
-        r.shape(Shape.Tri, o.x + 0.1, o.y - 0.1, 0.13, 0.13, Math.PI / 4 - Math.PI / 2, ic, line, 0, 0.2, 0.4);
+        r.shape(Shape.Tri, gx - 0.1, gy + 0.1, 0.13, 0.13, -Math.PI / 4 - Math.PI / 2, ic, line, 0, 0.2, 0.4);
+        r.shape(Shape.Tri, gx + 0.1, gy - 0.1, 0.13, 0.13, Math.PI / 4 - Math.PI / 2, ic, line, 0, 0.2, 0.4);
         break;
       case Gate.Flip:
-        r.shape(Shape.Tri, o.x, o.y + 0.2, 0.2, 0.15, 0, ic, line, 0, 0.2, 0.4);
-        r.shape(Shape.Tri, o.x, o.y - 0.15, 0.2, 0.15, 0, ic, line, 0, 0.2, 0.4);
+        r.shape(Shape.Tri, gx, gy + 0.2, 0.2, 0.15, 0, ic, line, 0, 0.2, 0.4);
+        r.shape(Shape.Tri, gx, gy - 0.15, 0.2, 0.15, 0, ic, line, 0, 0.2, 0.4);
         break;
       case Gate.Unflip:
-        r.shape(Shape.Tri, o.x, o.y + 0.15, 0.2, 0.15, Math.PI, ic, line, 0, 0.2, 0.4);
-        r.shape(Shape.Tri, o.x, o.y - 0.2, 0.2, 0.15, Math.PI, ic, line, 0, 0.2, 0.4);
+        r.shape(Shape.Tri, gx, gy + 0.15, 0.2, 0.15, Math.PI, ic, line, 0, 0.2, 0.4);
+        r.shape(Shape.Tri, gx, gy - 0.2, 0.2, 0.15, Math.PI, ic, line, 0, 0.2, 0.4);
         break;
       default: {
         const n = o.v >= 1.45 ? 3 : o.v >= 1.2 ? 2 : 1;
         for (let i = 0; i < n; i++) {
-          const x = o.x + (i - (n - 1) / 2) * 0.26;
-          r.shape(Shape.Tri, x, o.y, 0.2, 0.11, -Math.PI / 2, ic, line, 0, 0.2, 0.4);
+          const x = gx + (i - (n - 1) / 2) * 0.26;
+          r.shape(Shape.Tri, x, gy, 0.2, 0.11, -Math.PI / 2, ic, line, 0, 0.2, 0.4);
         }
       }
     }

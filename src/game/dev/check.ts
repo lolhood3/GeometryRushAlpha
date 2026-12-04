@@ -2,6 +2,7 @@ import { Kind } from '../sim/constants.ts';
 import { beatAtX, type Level } from '../sim/level.ts';
 import type { Song } from '../../engine/audio/music.ts';
 import { replay, solve, type SolveOptions } from './solver.ts';
+import { gateClashes } from '../render/gates.ts';
 
 /**
  * The checks every track has to pass before it ships, gathered in one place
@@ -49,6 +50,8 @@ export function checkLevel(level: Level, options: CheckOptions = {}): LevelRepor
     if (level.endBeat > beats) notes.push(`The track ends at beat ${level.endBeat} but the song is ${beats} beats long${song.loop ? ' and will start again' : ''}.`);
     else if (level.endBeat < beats) notes.push(`The song is ${beats} beats long; the track ends at beat ${level.endBeat}, so the rest is never heard.`);
   }
+  // Gates that act at the same place are drawn side by side; what is left here is a gate drawn over something.
+  problems.push(...gateClashes(level));
   if (seconds < 10) notes.push(`The track lasts ${seconds.toFixed(1)} seconds.`);
 
   if (replay(level, []).won) problems.push('A player who never presses anything reaches the end.');
