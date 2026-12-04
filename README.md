@@ -166,6 +166,40 @@ raises it again later. Both go back to full quality if cutting changes
 nothing, as on a display held at 30 frames a second. The FPS readout (Settings
 → Video) shows the current share of effects.
 
+## World streaming
+
+The track is drawn from **chunks** (`src/game/world/stream.ts`): stretches of
+eight cells, each with a stable identity (track id and index), its bounds, and
+lists of the authored objects that start in it, sorted by drawing pass. A chunk
+is prepared a little beyond the right edge of the view (one a frame), drawn
+while it is near, and returned to a pool once the last of it has broken up
+behind the player. Five or six are held at a time, whatever the track's length.
+
+Only drawing is streamed. `Level`, with its collision index, is compiled once
+when a track is opened and the simulation reads it directly, so nothing here
+can change what the player hits or when. The guarantee runs the other way:
+from `SAFE_BEHIND` (3 cells) behind the player to `SAFE_AHEAD` (6 cells) in
+front, every piece is fully built and none has begun to break.
+
+Four fronts move forwards with the player and never back: pieces start to build
+at `F` (just off the right edge), are in place by `G`, start to break at `D`
+and are gone 2.6 cells later. A piece's progress is where it lies between two
+fronts, so it depends on distance travelled and never on the clock; a pause
+holds the world still. A jump of the player (restart, checkpoint, new track)
+starts the stream over with the whole view in place.
+
+`src/game/render/world.ts` draws from the chunks. Every instance goes through
+one `put`, which moves, fades and lights it as its progress says and leaves
+out what is outside the view. Long solids (ground, ceilings) are one instance
+between the fronts and separate two-cell tiles where they are being built or
+broken. Fragments come from the existing particle pool, so their number
+follows the effects governor above. `Game.streamDetail()` picks how much
+shows: 0 fade only (Reduced motion), 1 movement, 2 light trails and sparks.
+
+`tests/stream.test.ts` sweeps every track at several view sizes and speeds and
+checks the safe zone, that the chunks hold each object exactly once, that
+ground tiles meet edge to edge, and that the pool does not grow.
+
 ## Visual checks
 
 ```bash
@@ -197,6 +231,7 @@ screenshots.
 - `src/game/progression/` — save profile, key bindings (`keys.ts`), cosmetics, achievements, and the read-only views the Records screen is built from (`career.ts`, `achievementInfo.ts`).
 - `src/game/updates/` — the changelog behind Updates & News and the What's New notice.
 - `src/game/render/` — themes, camera, world, player and effects drawing.
+- `src/game/world/` — world streaming: the chunks of a track that are held ready to draw, and how far each piece is through being built or broken.
 - `src/game/dev/` — solver and verifier used by the tests and `npm run replays`, the checks behind `npm run level` (`check.ts`), and play-testing a document (`playtest.ts`).
 - `src/game/replay/` — run codes.
 - `scripts/` — the command-line tools above; `levels/` holds track documents.

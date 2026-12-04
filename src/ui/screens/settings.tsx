@@ -201,6 +201,9 @@ function VideoPane({ s, set, notify }: PaneProps) {
 
       <Group title="Effects">
         <Toggle label="Particles" hint="Dust, sparks, bursts and ambient motes. Off keeps only a sparse trace of them." value={s.particles} onChange={(v) => set({ particles: v })} />
+        <Toggle label="World streaming" hint="The track assembles ahead of you and breaks up behind you. Off shows everything in view at once."
+          note={s.worldStreaming && s.reducedMotion ? 'Reduced motion is on: pieces fade in and out without moving.' : undefined}
+          value={s.worldStreaming} onChange={(v) => set({ worldStreaming: v })} />
         <Toggle label="Screen shake" hint="The camera jolt on a crash." value={s.shake && !s.reducedMotion} locked={s.reducedMotion}
           note={s.reducedMotion ? HELD_BY_MOTION : undefined} onChange={(v) => set({ shake: v })} />
         <Toggle label="Flashes" hint="Full-screen flashes on drops, crashes and clears." value={s.flashes && !s.reducedMotion} locked={s.reducedMotion}
