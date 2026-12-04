@@ -10,6 +10,26 @@ import type { Release } from './types.ts';
  */
 export const RELEASES: readonly Release[] = [
   {
+    id: 'v2-5-5',
+    version: '2.5.5',
+    label: 'Hotfix 07',
+    title: 'Clear Gates',
+    date: '2026-12-04',
+    category: 'Hotfix',
+    era: 'v2',
+    description: 'Gates that were drawn on top of each other. Where the speed changes on the same beat as the vehicle, the two gates now stand side by side and each can be read. How the tracks play is unchanged.',
+    features: [],
+    improvements: [
+      'A speed gate that stands in a row takes the height of the gate beside it, so the row is level',
+      'The level checker reports a gate drawn over another gate, a block, a spike, a pad, an orb or a shard, and a place where more gates act than can be shown in one row',
+    ],
+    fixes: [
+      'A speed gate and a vehicle gate that act on the same beat were drawn in the same place, one frame through the other, so neither could be read. This happened at three places in Quantum (beats 48, 64 and 112) and six in Apex (beats 32, 64, 96, 128, 160 and 176). They are now drawn side by side, the speed gate first, centred on the place where both act',
+      'Daily Remix: the same fault where the remix puts a gate at a join between two parts. Four in five of the stored remixes had at least one such place',
+      'Only the drawing has moved. Every gate acts exactly where it did, so runs, run codes, stored best runs and records are untouched',
+    ],
+  },
+  {
     id: 'v2-5-4',
     version: '2.5.4',
     label: 'Hotfix 06',
