@@ -52,12 +52,31 @@ export const KILL_HIGH = 22;
 
 export const BUCKET = 4;
 
-export const Kind = { Solid: 0, Spike: 1, Saw: 2, Pad: 3, Orb: 4, Gate: 5, Shard: 6 } as const;
+export const Kind = { Solid: 0, Spike: 1, Saw: 2, Pad: 3, Orb: 4, Gate: 5, Shard: 6, Zone: 7, Trigger: 8 } as const;
 export const Mode = { Cube: 0, Ship: 1, Wave: 2 } as const;
 export const Gate = { Cube: 0, Ship: 1, Wave: 2, Flip: 3, Unflip: 4, Speed: 5, Mini: 6, Big: 7, Dual: 8, Solo: 9 } as const;
 export const Pad = { Jump: 0, Gravity: 1 } as const;
 export const Orb = { Jump: 0, Gravity: 1 } as const;
 export const Style = { Block: 0, Ground: 1, Ceiling: 2, Slab: 3 } as const;
+
+/**
+ * Zones: regions that change how a body moves while its centre is inside.
+ *
+ * `Gravity` stretches time in the air by its value: at 2 a jump rises as high as ever and lasts two beats instead
+ * of one; at 0.5 it lasts half a beat. Gravity is divided by the square of the value and every launch (jump, pad,
+ * orb) by the value, which is what keeps the height and makes the airtime a round number of beats.
+ * `Lift` adds a steady push upwards, in cells per beat squared; negative pushes down.
+ * A zone never changes speed along the track: that is the song's.
+ */
+export const Zone = { Gravity: 0, Lift: 1 } as const;
+/** Fastest a body rises or falls inside a lift zone, in cells per beat. */
+export const LIFT_MAX = 12;
+
+/**
+ * What a piece of the track does when the channel it listens to fires. The values add up: a piece can move and
+ * then be gone. `Appear` pieces are not there until the channel fires.
+ */
+export const React = { Move: 0, Vanish: 1, Appear: 2 } as const;
 
 export const Ev = {
   Jump: 0,
@@ -69,4 +88,12 @@ export const Ev = {
   Death: 6,
   Win: 7,
   Speed: 8,
+  /** A channel fired. `a` is the channel; `b` is the object that fired it, or -1 for a channel fired by the beat. */
+  Channel: 9,
+  /** A piece of the track broke up and is gone. `a` is the object. */
+  Break: 10,
+  /** A body entered a zone (`a` is the kind of zone, `b` the object) or left one (`a` is -1). */
+  Zone: 11,
+  /** A flying body struck a surface it now slides along. `a` is how fast, in tenths of a cell per beat; `b` is 1 when the surface is above it. */
+  Bump: 12,
 } as const;

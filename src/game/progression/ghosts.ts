@@ -47,7 +47,11 @@ export function levelSignature(level: Level): string {
   for (const o of level.objs) {
     if (o.kind === Kind.Solid && o.y1 <= 0 && o.y0 < -10) continue;
     add(o.kind); add(o.sub); add(o.x0); add(o.y0); add(o.x1); add(o.y1); add(o.v); add(o.mx); add(o.my); add(o.period); add(o.phase);
+    // What a dynamic piece does is part of the layout. Pieces that stay put add nothing, so the signature of a
+    // track without dynamics is the number it always was.
+    if (o.dyn || o.fire >= 0) { add(o.chan); add(o.react); add(o.tx); add(o.ty); add(o.over); add(o.after); add(o.fire); add(o.cx0); add(o.cy0); }
   }
+  for (const c of level.channels) add(c.beat);
   for (const p of level.pits) { add(p[0]); add(p[1]); }
   for (const s of level.segs) { add(s.beat); add(s.speed); }
   add(level.endBeat);

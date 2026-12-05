@@ -1,4 +1,4 @@
-import { BUCKET, CELLS_PER_BEAT, Gate, Kind, Orb, Pad, Style } from './constants.ts';
+import { BUCKET, CELLS_PER_BEAT, Gate, Kind, Orb, Pad, React, Style, Zone } from './constants.ts';
 
 export interface Theme {
   /** Sky gradient (top / horizon). */
@@ -50,6 +50,86 @@ export interface Obj {
   my: number;
   period: number;
   phase: number;
+  /**
+   * Dynamics (3.0). True when the object's place or presence changes during a run, other than a saw's plain
+   * travel: it moves to and fro, or answers a channel. Then `x0..y1` is everywhere it can ever be, and its
+   * collision box at rest is `cx0..cy1`.
+   */
+  dyn: boolean;
+  cx0: number;
+  cy0: number;
+  cx1: number;
+  cy1: number;
+  /** The channel it answers (a place in `Level.channels`), or -1. */
+  chan: number;
+  /** What it does when that channel fires: values of `React` added up. */
+  react: number;
+  /** How far it moves when the channel fires, over how many beats, and how many beats after the channel fired it starts. */
+  tx: number;
+  ty: number;
+  over: number;
+  after: number;
+  /** The channel it fires when a body touches it, or -1. */
+  fire: number;
+}
+
+/** How far above its surface a plate is felt, in cells. */
+export const PLATE_REACH = 0.3;
+
+/**
+ * A channel carries one event of a run from what causes it to what answers it: a plate stood on opens a door, a
+ * platform touched starts to crumble, a beat of the song lowers a bridge. It fires once in an attempt.
+ */
+export interface Channel {
+  /** The beat it fires at by itself, or -1 when only a touch fires it. */
+  beat: number;
+  /** Objects that fire it when touched. */
+  sources: number[];
+  /** Objects that answer it. */
+  members: number[];
+  /** Beats from its firing until the last of its members has finished what it does. */
+  span: number;
+}
+
+/** Where a dynamic object is, relative to its place at rest. */
+export interface Place {
+  dx: number;
+  dy: number;
+  /** False while it is not part of the track: not yet appeared, or gone. */
+  there: boolean;
+  /** How far through its reaction it is, 0..1. */
+  t: number;
+}
+
+/**
+ * Where a dynamic object is at `beat`. `firedBeat` is the beat at which the channel it answers fired, or -1 when
+ * it has not fired or the object answers none. A pure function: the simulation and the picture both use it.
+ */
+export function placeOf(o: Obj, beat: number, firedBeat: number, out: Place): void {
+  let dx = 0, dy = 0, t = 0;
+  let there = true;
+  if (o.mx !== 0 || o.my !== 0) {
+    const w = wobble(beat / o.period + o.phase);
+    dx = o.mx * w;
+    dy = o.my * w;
+  }
+  if (o.chan >= 0) {
+    if (firedBeat < 0) {
+      if ((o.react & React.Appear) !== 0) there = false;
+    } else {
+      const since = beat - firedBeat - o.after;
+      if (since < 0) {
+        if ((o.react & React.Appear) !== 0) there = false;
+      } else {
+        t = o.over <= 0 || since >= o.over ? 1 : since / o.over;
+        const e = t * t * (3 - 2 * t);
+        dx += o.tx * e;
+        dy += o.ty * e;
+        if (t >= 1 && (o.react & React.Vanish) !== 0) there = false;
+      }
+    }
+  }
+  out.dx = dx; out.dy = dy; out.there = there; out.t = t;
 }
 
 export interface SpeedSeg {
@@ -82,6 +162,14 @@ export interface Level {
   /** Smallest x that still has ground/scenery. */
   minX: number;
   maxX: number;
+  /** Channels (3.0): see `Channel`. Empty on a track where nothing reacts. */
+  channels: Channel[];
+  /** Channels that fire by the beat, in the order they fire. */
+  timed: number[];
+  /** Zones, by their left edge. */
+  zones: Obj[];
+  /** True when anything on the track is dynamic. A track without is simulated exactly as before 3.0. */
+  dynamic: boolean;
 }
 
 export function xAtBeat(level: { segs: SpeedSeg[] }, beat: number): number {
@@ -113,6 +201,25 @@ export interface SawMove {
   /** Beats per full cycle. */
   period?: number;
   phase?: number;
+}
+
+/**
+ * What a piece does when a channel fires. `on` is the channel: any whole number from 0 to 99 the level's author
+ * picks; pieces, plates, triggers and timers that name the same number belong together.
+ */
+export interface Reaction {
+  on: number;
+  /** How far it moves, in cells. */
+  dx?: number;
+  dy?: number;
+  /** Beats the move takes (default 1). */
+  over?: number;
+  /** Beats between the channel firing and the move starting (default 0). */
+  after?: number;
+  /** True for a piece that breaks up and is gone once it has finished. */
+  vanish?: boolean;
+  /** True for a piece that is not there until the channel fires. */
+  hidden?: boolean;
 }
 
 /** One call made on a `LevelBuilder` while a level was being written: the method and what it was given. */
@@ -152,6 +259,9 @@ export class LevelBuilder {
   private shardCount = 0;
   private endBeat = 0;
   private readonly meta: LevelMeta;
+  /** Channels so far, and which the author's numbers stand for. */
+  private chans: { beat: number }[] = [];
+  private chanOf = new Map<number, number>();
 
   constructor(meta: LevelMeta, speeds: [number, number][] = []) {
     this.meta = meta;
@@ -326,6 +436,165 @@ export class LevelBuilder {
     return this;
   }
 
+  // ── Dynamics (3.0) ─────────────────────────────────────────────────────────
+
+  /** The place of the author's channel `n` among the level's channels. */
+  private channel(n: number): number {
+    if (!Number.isInteger(n) || n < 0 || n > 99) throw new Error(`${this.meta.id}: a channel is a whole number from 0 to 99, not ${n}`);
+    let i = this.chanOf.get(n);
+    if (i === undefined) { i = this.chans.length; this.chans.push({ beat: -1 }); this.chanOf.set(n, i); }
+    return i;
+  }
+
+  /** Makes `o` travel to and fro like a saw does. Its box at rest must be final. */
+  private travel(o: Obj, move: SawMove): Obj {
+    o.mx = move.dx ?? 0;
+    o.my = move.dy ?? 0;
+    o.period = move.period ?? 2;
+    o.phase = move.phase ?? 0;
+    if (!(o.period > 0)) throw new Error(`${this.meta.id}: a period must be more than 0`);
+    return sweep(o);
+  }
+
+  /** Makes `o` answer a channel. Its box at rest must be final. */
+  private answer(o: Obj, r: Reaction): Obj {
+    o.chan = this.channel(r.on);
+    o.tx = r.dx ?? 0;
+    o.ty = r.dy ?? 0;
+    o.over = r.over ?? 1;
+    o.after = r.after ?? 0;
+    if (o.over < 0 || o.after < 0) throw new Error(`${this.meta.id}: "over" and "after" cannot be negative`);
+    o.react = (r.vanish ? React.Vanish : 0) | (r.hidden ? React.Appear : 0);
+    return sweep(o);
+  }
+
+  /** Platform half a cell thick, `w` cells wide and centred on `beat`, that travels to and fro. `top` is its upper surface at rest. */
+  movingSlab(beat: number, w: number, top: number, move: SawMove): this {
+    const c = this.x(beat);
+    this.travel(this.push(Kind.Solid, c, top - 0.25, w, 0.5, 0, 0, Style.Slab), move);
+    return this;
+  }
+
+  /**
+   * Platform that goes up and down between two heights and is at `from` at the moment the player arrives at
+   * `beat`: step on at one end of its travel and it carries you to the other, half a `period` later.
+   */
+  liftSlab(beat: number, w: number, from: number, to: number, period = 4): this {
+    // The travel is -1 at a whole number of periods and +1 half-way between.
+    return this.movingSlab(beat, w, (from + to) / 2, { dy: (to - from) / 2, period, phase: -beat / period });
+  }
+
+  /** Solid block that travels to and fro. */
+  movingBlock(b0: number, b1: number, y0: number, y1: number, move: SawMove, style: number = Style.Block): this {
+    const x0 = this.x(b0), x1 = this.x(b1);
+    this.travel(this.push(Kind.Solid, (x0 + x1) / 2, (y0 + y1) / 2, x1 - x0, y1 - y0, 0, 0, style), move);
+    return this;
+  }
+
+  /** Spikes that travel to and fro: give them the travel of the platform they stand on and they stay on it. */
+  movingSpikes(beat: number, n: number, y: number, move: SawMove, down = false, small = false): this {
+    const first = this.objs.length;
+    this.spikeRow(this.x(beat), n, y, down ? 1 : 0, small);
+    for (let i = first; i < this.objs.length; i++) this.travel(this.objs[i], move);
+    return this;
+  }
+
+  /**
+   * Platform that breaks up `hold` beats after a body first touches it. It shakes and cracks from the touch on,
+   * so the time left can be read.
+   */
+  crumble(b0: number, b1: number, top: number, hold = 1): this {
+    const x0 = this.x(b0), x1 = this.x(b1);
+    return this.crumbling((x0 + x1) / 2, x1 - x0, top, hold);
+  }
+
+  crumbleAt(beat: number, w: number, top: number, hold = 1): this {
+    return this.crumbling(this.x(beat), w, top, hold);
+  }
+
+  private crumbling(cx: number, w: number, top: number, hold: number): this {
+    if (!(hold > 0)) throw new Error(`${this.meta.id}: a crumbling platform holds for more than 0 beats`);
+    const o = this.push(Kind.Solid, cx, top - 0.25, w, 0.5, 0, 0, Style.Slab);
+    // A channel of its own: the platform fires it when touched and answers it by breaking up.
+    const c = this.chans.length;
+    this.chans.push({ beat: -1 });
+    o.fire = c; o.chan = c; o.over = hold; o.react = React.Vanish;
+    sweep(o);
+    return this;
+  }
+
+  /** Fires channel `channel` at `beat`, whatever the player does. */
+  timer(channel: number, beat: number): this {
+    const c = this.chans[this.channel(channel)];
+    if (c.beat >= 0) throw new Error(`${this.meta.id}: channel ${channel} already fires at beat ${c.beat}`);
+    if (beat < 0) throw new Error(`${this.meta.id}: a timer cannot fire before beat 0`);
+    c.beat = beat;
+    return this;
+  }
+
+  /** A node in the air that fires a channel when a body touches it. */
+  trigger(beat: number, y: number, channel: number): this {
+    const o = this.push(Kind.Trigger, this.x(beat), y, 1.4, 1.4);
+    o.fire = this.channel(channel);
+    return this;
+  }
+
+  /**
+   * A plate set into a surface at height `y` that fires a channel when a body stands on it or skims it. It is
+   * not solid: it lies on whatever is there, and is felt from a third of a cell above it.
+   */
+  plate(b0: number, b1: number, y: number, channel: number): this {
+    const x0 = this.x(b0), x1 = this.x(b1);
+    const o = this.push(Kind.Trigger, (x0 + x1) / 2, y + PLATE_REACH / 2, x1 - x0, PLATE_REACH, 1);
+    o.fire = this.channel(channel);
+    return this;
+  }
+
+  /** Solid block that answers a channel: it moves, appears or breaks up when the channel fires. */
+  reactBlock(b0: number, b1: number, y0: number, y1: number, react: Reaction, style: number = Style.Block): this {
+    const x0 = this.x(b0), x1 = this.x(b1);
+    this.answer(this.push(Kind.Solid, (x0 + x1) / 2, (y0 + y1) / 2, x1 - x0, y1 - y0, 0, 0, style), react);
+    return this;
+  }
+
+  /** Thin platform centred on a beat that answers a channel. */
+  reactSlab(beat: number, w: number, top: number, react: Reaction): this {
+    this.answer(this.push(Kind.Solid, this.x(beat), top - 0.25, w, 0.5, 0, 0, Style.Slab), react);
+    return this;
+  }
+
+  /** Spikes that answer a channel. */
+  reactSpikes(beat: number, n: number, y: number, react: Reaction, down = false, small = false): this {
+    const first = this.objs.length;
+    this.spikeRow(this.x(beat), n, y, down ? 1 : 0, small);
+    for (let i = first; i < this.objs.length; i++) this.answer(this.objs[i], react);
+    return this;
+  }
+
+  /** A region that changes how a body moves while it is inside (see `Zone`). */
+  zone(b0: number, b1: number, y0: number, y1: number, kind: number, v: number): this {
+    const x0 = this.x(b0), x1 = this.x(b1);
+    if (kind === Zone.Gravity && !(v >= 0.25 && v <= 4)) throw new Error(`${this.meta.id}: a gravity zone stretches airtime by 0.25 to 4, not ${v}`);
+    if (kind === Zone.Lift && !(Math.abs(v) <= 60)) throw new Error(`${this.meta.id}: a lift zone pushes by at most 60, not ${v}`);
+    this.push(Kind.Zone, (x0 + x1) / 2, (y0 + y1) / 2, x1 - x0, y1 - y0, kind, v);
+    return this;
+  }
+
+  /** Light gravity: a jump rises as high as ever and lasts two beats. */
+  floatZone(b0: number, b1: number, y0: number, y1: number): this {
+    return this.zone(b0, b1, y0, y1, Zone.Gravity, 2);
+  }
+
+  /** Heavy gravity: a jump rises as high as ever and lasts half a beat. */
+  heavyZone(b0: number, b1: number, y0: number, y1: number): this {
+    return this.zone(b0, b1, y0, y1, Zone.Gravity, 0.5);
+  }
+
+  /** A steady push upwards of `push` cells per beat squared (negative: downwards). Gravity is 17.6. */
+  liftZone(b0: number, b1: number, y0: number, y1: number, push: number): this {
+    return this.zone(b0, b1, y0, y1, Zone.Lift, push);
+  }
+
   /** Hole in the ground between two beats. */
   pit(b0: number, b1: number): this {
     this.pitsList.push([this.x(b0), this.x(b1)]);
@@ -368,6 +637,7 @@ export class LevelBuilder {
     if (this.shardCount !== 3) throw new Error(`${this.meta.id}: expected 3 shards, got ${this.shardCount}`);
     return compileLevel({
       meta: this.meta, objs: this.objs, pits: this.pitsList, segs: this.segs, triggers: this.triggers, endBeat: this.endBeat,
+      channels: this.chans,
     });
   }
 }
@@ -380,6 +650,21 @@ export interface LevelParts {
   segs: SpeedSeg[];
   triggers: Trigger[];
   endBeat: number;
+  /** Channels the objects' `chan` and `fire` point into. Left out on a track where nothing reacts. */
+  channels?: { beat: number }[];
+}
+
+/**
+ * Marks an object as dynamic: keeps its box at rest and widens `x0..y1` to everywhere its travel and its
+ * reaction can take it, which is what the collision index and the streaming of the track go by.
+ */
+export function sweep(o: Obj): Obj {
+  o.cx0 = o.x0; o.cy0 = o.y0; o.cx1 = o.x1; o.cy1 = o.y1;
+  const ax = Math.abs(o.mx), ay = Math.abs(o.my);
+  o.x0 = o.cx0 - ax + Math.min(0, o.tx); o.x1 = o.cx1 + ax + Math.max(0, o.tx);
+  o.y0 = o.cy0 - ay + Math.min(0, o.ty); o.y1 = o.cy1 + ay + Math.max(0, o.ty);
+  o.dyn = true;
+  return o;
 }
 
 /** A blank object of the given kind, centred on (x, y). */
@@ -388,6 +673,8 @@ export function makeObj(kind: number, x: number, y: number, w: number, h: number
     id: 0, kind, x, y, w, h,
     x0: x - w / 2, y0: y - h / 2, x1: x + w / 2, y1: y + h / 2,
     sub, v, style, slot: -1, mx: 0, my: 0, period: 1, phase: 0,
+    dyn: false, cx0: x - w / 2, cy0: y - h / 2, cx1: x + w / 2, cy1: y + h / 2,
+    chan: -1, react: 0, tx: 0, ty: 0, over: 0, after: 0, fire: -1,
   };
 }
 
@@ -431,6 +718,22 @@ export function compileLevel(parts: LevelParts): Level {
   const shards = objs.filter((o) => o.kind === Kind.Shard).sort((a, b) => a.v - b.v);
   const triggers = parts.triggers.slice().sort((a, b) => a.x - b.x);
 
+  // Dynamics: who fires and who answers each channel, and how long each stays busy.
+  const channels: Channel[] = (parts.channels ?? []).map((c) => ({ beat: c.beat, sources: [], members: [], span: 0 }));
+  for (const o of objs) {
+    // An object that stays put has one box: its box at rest is its box.
+    if (!o.dyn) { o.cx0 = o.x0; o.cy0 = o.y0; o.cx1 = o.x1; o.cy1 = o.y1; }
+    if (o.fire >= 0) channels[o.fire].sources.push(o.id);
+    if (o.chan >= 0) {
+      const c = channels[o.chan];
+      c.members.push(o.id);
+      c.span = Math.max(c.span, o.after + o.over);
+    }
+  }
+  const timed = channels.map((_, i) => i).filter((i) => channels[i].beat >= 0).sort((a, b) => channels[a].beat - channels[b].beat || a - b);
+  const zones = objs.filter((o) => o.kind === Kind.Zone);
+  const dynamic = channels.length > 0 || zones.length > 0 || objs.some((o) => o.dyn);
+
   return {
     meta: parts.meta,
     bpm: parts.meta.bpm,
@@ -438,5 +741,6 @@ export function compileLevel(parts: LevelParts): Level {
     objs, buckets, bucketOrigin, gates,
     segs, triggers, pits,
     endBeat: parts.endBeat, endX, slots, shards, minX, maxX,
+    channels, timed, zones, dynamic,
   };
 }

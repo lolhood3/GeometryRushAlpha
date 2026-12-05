@@ -4,6 +4,7 @@ import { midiHz } from './synth.ts';
 export type SfxName =
   | 'jump' | 'land' | 'orb' | 'orbGravity' | 'pad' | 'padGravity' | 'gate' | 'speedUp' | 'speedDown'
   | 'shard' | 'death' | 'win' | 'checkpoint' | 'sync'
+  | 'trigger' | 'crack' | 'break' | 'zoneIn' | 'zoneOut' | 'bump'
   | 'hover' | 'click' | 'back' | 'toggle' | 'unlock' | 'deny' | 'start' | 'tick' | 'go' | 'equip';
 
 /**
@@ -140,6 +141,36 @@ export class Sfx {
       case 'checkpoint':
         this.tone('sine', this.pent(2, 1), this.pent(4, 1), 0.14, 0.08);
         break;
+      // ── What the track does in answer to the player (3.0) ──
+      case 'trigger':
+        // Something was set going: two notes of the song's scale, the second higher.
+        this.tone('square', this.pent(1, 1), this.pent(1, 1), 0.09, 0.05, { filter: 2600 });
+        this.tone('square', this.pent(3, 1), this.pent(3, 1), 0.14, 0.05, { delay: 0.07, filter: 3000 });
+        break;
+      case 'crack':
+        // A platform that will not hold: short, dry, and unlike a landing.
+        this.noise(0.07, 0.11, 'bandpass', 2600, 1200, 0, 3);
+        this.tone('square', 190, 120, 0.06, 0.05, { filter: 1200 });
+        break;
+      case 'break':
+        this.noise(0.28, 0.2, 'lowpass', 3400, 260);
+        this.noise(0.12, 0.08, 'highpass', 4200, 7000, 0.03);
+        this.tone('triangle', 150, 52, 0.22, 0.12);
+        break;
+      case 'zoneIn':
+        this.tone('sine', arg ? 300 : 520, arg ? 520 : 300, 0.2, 0.05, { attack: 0.03 });
+        this.noise(0.2, 0.03, 'bandpass', arg ? 900 : 2400, arg ? 2400 : 900, 0, 4);
+        break;
+      case 'zoneOut':
+        this.noise(0.14, 0.022, 'bandpass', 1600, 1100, 0, 4);
+        break;
+      case 'bump': {
+        // `arg` is how hard, 0..1.
+        const k = Math.max(0.25, Math.min(1, arg));
+        this.noise(0.05 + 0.05 * k, 0.05 + 0.09 * k, 'lowpass', 900 + 900 * k, 160);
+        this.tone('sine', 120, 60, 0.08, 0.05 + 0.07 * k);
+        break;
+      }
       case 'hover': {
         const now = performance.now();
         if (now - this.lastHover < 45) return;

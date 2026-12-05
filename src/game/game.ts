@@ -23,9 +23,9 @@ import { Camera } from './render/camera.ts';
 import { Fx } from './render/fx.ts';
 import { drawPlayer, resolveLook, TrailRibbon, type Look, type PlayerPose } from './render/player.ts';
 import { ThemeTrack } from './render/theme.ts';
-import { gateColor, orbColor, padColor, WorldRenderer, type WorldView } from './render/world.ts';
-import { CELLS_PER_BEAT, Ev, Gate, HALF, MINI_HALF, Mode, TICK_RATE } from './sim/constants.ts';
-import { xAtBeat, type Level } from './sim/level.ts';
+import { gateColor, orbColor, padColor, WorldRenderer, zoneColor, type WorldView } from './render/world.ts';
+import { CELLS_PER_BEAT, Ev, Gate, HALF, Kind, MINI_HALF, Mode, React, TICK_RATE } from './sim/constants.ts';
+import { placeOf, xAtBeat, type Level, type Place } from './sim/level.ts';
 import { Sim, type Snapshot } from './sim/sim.ts';
 
 /** `replay` is the best run being played back from the results screen: nobody is at the controls and nothing is recorded. */
@@ -153,6 +153,9 @@ const SCALES = [1, 0.85, 0.7, 0.58];
 const ERROR_CHECK_FRAMES = 120;
 /** Fewest particles the adaptive cap ever allows: enough for a crash to still read as one. */
 const MIN_PARTICLES = 160;
+
+/** Where a dynamic piece is, for the effects that go with it. Reused: events make no garbage. */
+const PLACE: Place = { dx: 0, dy: 0, there: true, t: 0 };
 
 /**
  * Owns the whole runtime: renderer, audio, input, the active simulation and
@@ -1177,6 +1180,58 @@ export class Game {
           this.fx.death(e.x, e.y, look.primary, look.secondary);
           if (!audible) this.playerAlpha = 0;
           break;
+        // ── The track answering the player (3.0). Each of these reports something the simulation did. ──
+        case Ev.Channel: {
+          const src = e.b >= 0 ? s.level.objs[e.b] : null;
+          if (src && src.kind === Kind.Solid) {
+            // A platform that breaks was touched: it cracks, and from here its time runs.
+            placeOf(src, s.beat, -1, PLACE);
+            this.fx.crack(src.cx0 + PLACE.dx, src.cx1 + PLACE.dx, src.cy0 + PLACE.dy, pal.hazard);
+            if (audible) this.sfx.play('crack');
+          } else {
+            // A node or a plate, or the beat itself: the signal goes out from where it was set off.
+            if (src) this.fx.ring(src.x, src.kind === Kind.Trigger && src.sub === 1 ? src.y0 : src.y, pal.accent2, 0.4, 5, 0.4);
+            if (audible) this.sfx.play('trigger');
+          }
+          // What the channel brings into being shows where it is, at the moment it is there.
+          const members = s.level.channels[e.a].members;
+          for (let k = 0; k < members.length && k < 6; k++) {
+            const m = s.level.objs[members[k]];
+            if ((m.react & React.Appear) !== 0 && m.after <= 0) this.fx.ring((m.cx0 + m.cx1) / 2, (m.cy0 + m.cy1) / 2, pal.accent2, 0.6, 4, 0.35);
+          }
+          break;
+        }
+        case Ev.Break: {
+          const o = s.level.objs[e.a];
+          // Where it was when it went: at the end of whatever it was doing.
+          placeOf(o, s.beat, s.fired[o.chan] * s.dB, PLACE);
+          const x0 = o.cx0 + PLACE.dx, x1 = o.cx1 + PLACE.dx;
+          this.fx.debris(x0, x1, o.cy0 + PLACE.dy, o.cy1 + PLACE.dy, o.kind === Kind.Spike ? pal.hazard : pal.accent);
+          const near = e.x > x0 - 6 && e.x < x1 + 6;
+          if (near && this.settings.shake && !this.settings.reducedMotion) this.camera.shake(0.1);
+          if (audible && near) this.sfx.play('break');
+          break;
+        }
+        case Ev.Zone:
+          if (e.twin) break;
+          if (e.a >= 0) {
+            const z = s.level.objs[e.b];
+            this.fx.ring(e.x, e.y, zoneColor(z.sub, z.v), 0.5, 3, 0.3);
+            // Rising for what lightens or lifts, falling for what weighs down.
+            if (audible) this.sfx.play('zoneIn', (z.sub === 0 ? z.v >= 1 : z.v >= 0) ? 1 : 0);
+          } else if (audible) this.sfx.play('zoneOut');
+          break;
+        case Ev.Bump: {
+          // A ship or a wave came against a surface: sparks where it struck, as hard as it struck.
+          const strength = Math.min(1, e.a / 36);
+          const half = s.mini ? MINI_HALF : HALF;
+          const above = e.b === 1;
+          this.fx.bump(e.x, e.y + (above ? half : -half), above ? -1 : 1, look.primary, strength);
+          if (e.twin) break;
+          this.kick(above ? 0.12 * strength : -0.12 * strength);
+          if (audible && strength > 0.3) this.sfx.play('bump', strength);
+          break;
+        }
         case Ev.Win:
           for (let k = 0; k < 4; k++) {
             this.fx.firework(e.x + 1 + k * 1.6, 2.5 + (k % 2) * 2.5 + Math.random() * 1.5, k % 2 ? pal.accent2 : pal.accent);
@@ -1414,6 +1469,7 @@ export class Game {
       level: s.level, used: s.used, beat, time: this.time, pulse,
       left: cam.left, right: cam.right, palette: pal,
       focus: s.won ? this.wonX : this.pose.x, still: !this.settings.worldStreaming, detail: this.streamDetail(),
+      fired: s.fired, dB: s.dB,
     };
     this.world.draw(r, view);
 

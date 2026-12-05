@@ -132,7 +132,8 @@ export function gateClashes(level: Level): string[] {
     const seen = new Set<number>();
     for (let b = b0; b <= b1; b++) for (const id of level.buckets[b]) {
       const o = level.objs[id];
-      if (seen.has(id) || o.kind === Kind.Gate || (o.kind === Kind.Solid && o.style === Style.Ground)) continue;
+      // A zone is a region, not a thing: a gate may stand in one.
+      if (seen.has(id) || o.kind === Kind.Gate || o.kind === Kind.Zone || (o.kind === Kind.Solid && o.style === Style.Ground)) continue;
       seen.add(id);
       const box = drawnBox(o);
       if (fa.some((f) => overlap(f, box))) out.push(`The ${gateName(a)} at ${where(a)} is drawn over ${KIND[o.kind] ?? 'something'}.`);

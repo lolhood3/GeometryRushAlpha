@@ -1,7 +1,10 @@
 # Geometry Rush 3.0 — production roadmap
 
 Status of this document: **living**. It is updated at the end of every milestone.
-Last updated at the end of milestone M1.
+Last updated at the end of milestone M2 (2026-12-05).
+
+The version stays at 2.6.0 on the working branch until the release itself
+(M8): no version bump, release notes or pull request before then.
 
 ## Scope (definitive, from the scope clarification)
 
@@ -53,9 +56,13 @@ Architecture read; reusable systems identified (below); this document.
 ### M1 — Rendering foundation — done
 Dynamic lights, lit materials with relief, a perspective floor, and the pass
 and quality structure the later visual work plugs into. Detail and
-measurements in "M1 report" below.
+measurements in "M1 report" below. The regression pass the owner asked for
+before M2 found a lighting fault in it, fixed in `cd6d5c3`: see "Regression
+pass after M1".
 
-### M2 — Interaction framework (simulation)
+### M2 — Interaction framework (simulation) — done
+Report in "M2 report" below. What was planned:
+
 Deterministic, at the fixed 240 Hz step, state inside the snapshot so that
 replays, practice checkpoints and the solver keep working.
 
@@ -84,9 +91,15 @@ replays, practice checkpoints and the solver keep working.
   per-song intensity map drives lighting states; interaction sounds; ambience.
 
 ### M4 — Music
-Six soundtracks as data for the existing synthesiser: five reworked, one new.
-Each with a section and intensity map for M3's reactions. Length and tempo are
-fixed here because level design is built on them.
+Six soundtracks as data for the existing synthesiser. The five existing ones
+are **written anew**: new compositions and arrangements made for the
+redesigned tracks, their mechanics, atmosphere and pacing. Nothing obliges
+them to stay recognisable (owner's decision 2). The sixth is original.
+Each comes with a section and intensity map for M3's reactions. Length and
+tempo are fixed here because level design is built on them.
+
+The identity and direction of the sixth track are set here, and **its name is
+proposed to the owner at the end of this milestone**, not before.
 
 ### M5 — Level design
 - Five tracks rebuilt and one new track, using M2's mechanics where they serve
@@ -98,17 +111,29 @@ fixed here because level design is built on them.
 
 ### M6 — Progression and save data
 - Sixth track in level select, Records, career, achievements and practice.
-- Save migration from 2.x, with a test that loads a 2.6 profile.
-- Run codes: a new prefix for 3.0 layouts; a 2.x code is recognised and
-  explained, never shown as "invalid".
-- What happens to 2.x records is applied here (see decisions).
+- Save migration from 2.x, with a test that loads a 2.6 profile. The rule
+  (owner's decision 1): everything earned is kept — achievements, stars,
+  shards, cosmetics and historical statistics — and each track's old best
+  percentage stands as its record until it is beaten on the new layout.
+- Stored best-run ghosts of the five redesigned tracks are dropped: they
+  cannot be replayed on a new layout (`levelSignature` already tells). The
+  first 3.0 runs set new bests and new ghosts.
+- Run codes from 2.x are retired: a new prefix for 3.0 layouts; a 2.x code is
+  recognised and explained, never shown as "invalid".
 
 ### M7 — Performance and compatibility
 - Adaptive tiers for every 3.0 effect; particle budgets; culling.
 - Long-session memory check, context-loss recovery, phone landscape sizes.
-- **Real devices.** The sandbox has only headless Chromium with software
-  rendering. An Acer Chromebook and a phone must be checked by a person; a
-  checklist will be provided. 3.0 is not released on sandbox results alone.
+- **Real devices** (owner's decision 3). The sandbox has only headless
+  Chromium with software rendering, and nothing measured there is a claim
+  about a device. The owner tests on their Acer Chromebook and phone. For
+  that, this milestone delivers:
+  1. a **dedicated testing build** with the measurements on screen and a way
+     to save them;
+  2. a **test checklist**: what to play, on which settings, what to look for;
+  3. a **performance report** of everything measurable here, saying plainly
+     which figures come from the software renderer.
+  3.0 is not released on sandbox results alone.
 
 ### M8 — Release
 Version 3.0.0, release notes, full visual run at three sizes, pull request.
@@ -151,8 +176,17 @@ Version 3.0.0, release notes, full visual run at three sizes, pull request.
   be judged, and the Chromebook's earlier flicker was in exactly the
   compositing path such a pass touches. It is deferred to M7 and will only be
   built if it can be tested on the real Chromebook.
-- **Lighting is done inside the existing shape pass**, not as a separate
-  light-accumulation pass: same draw calls, no new render target.
+- **No light-accumulation pass.** Lit shapes are shaded as they are drawn, by
+  a program of their own; there is no new render target.
+- **Strict draw order.** Shapes reach the screen in the order the game queues
+  them, one draw call per run of the same material. Every light of a frame is
+  added before its first shape. (The first M1 build drew lit shapes as a batch
+  of their own and added lights late; see "Regression pass after M1".)
+- **What moves is a function of the beat.** A platform's place is computed
+  from the beat and from the step its channel fired at, by one function that
+  the simulation, the picture and the effects all call. Nothing that moves has
+  hidden state of its own, so a snapshot, a replay and the solver cannot
+  disagree about it.
 
 ## M1 report
 
@@ -173,10 +207,12 @@ Version 3.0.0, release notes, full visual run at three sizes, pull request.
   above (`Shape.Floor`): a grid that spreads and passes faster the nearer it
   is, pools of light under whatever shines above it, and a pulse on the beat.
   It lies wholly below the line the game is played on.
-- **Passes.** A frame is now: background, lit pass (floor), emissive pass
-  (floor line and shade), lit pass (blocks), emissive pass (ruler, hazards,
-  items), ribbons, emissive pass (particles, player). Lit shapes run a program
-  of their own (`LIT_FS`).
+- **Order of a frame.** Background; every light; the floor (lit); the floor's
+  line and shade; blocks and slabs (lit); ruler, hazards, items; ribbons;
+  particles and the player. Lit shapes run a program of their own (`LIT_FS`);
+  each change of material is one draw call. (As first committed, lit shapes
+  were collected into a batch drawn ahead of the rest. That was replaced after
+  the regression pass.)
 - **Tiers.** High and Medium: lights and floor grid. Effects share under 40%:
   lights off, grid stays. Low: neither, and no lit pass at all; the frame is
   drawn as in 2.6.
@@ -230,14 +266,153 @@ Chromebook, no phone.
 layers in front of the track (M3, under criterion 7); lighting of hazards
 (never: readability).
 
-## Decisions needed from the owner
+## Regression pass after M1
 
-1. **2.x records on redesigned tracks.** Recommended: keep everything earned
-   (stars, clears, shards, cosmetics, achievements, career); keep the old best
-   percentage as the record until it is beaten on the new layout; drop stored
-   best-run ghosts for the five tracks, since they cannot be replayed.
-2. **Track names.** The five keep their names and order; the sixth needs a
-   name. Proposal to follow with M4.
-3. **Song direction.** "New or reworked" per track is decided in M4; say so if
-   any existing song must be kept recognisable.
-4. **Real-device testing.** Who checks the Chromebook and phone builds at M7.
+Asked for by the owner before M2. `npm run regress` (`scripts/regress.mjs`)
+plays the game in a real browser page and fails loudly; its header lists every
+check. 42 checks: the reference run of each of the five tracks on High,
+Medium, Low, High at 25% effects and a phone-sized screen, plus Apex with
+particles off, with world streaming off and on Auto; six held frames of each
+track, each compared with the same frame drawn with lighting off, with wider
+lights and with the floor grid off; and seven flows (deaths and restarts on
+High, Low and phone, a practice checkpoint, a pause with the tab hidden,
+restarts mid-run and from pause, two laps on one page).
+
+**What it found.** The M1 commit (`fae764f`) added the lights of orbs, pads,
+gates, saws and shards inside the functions that draw them, after the floor
+and the blocks had already gone to the GPU. On Apex up to beat 40: 119 frames,
+210 lit draws, 60 of them short of lights, 103 lights missing. The floor and
+blocks were lit by the player's light and, at best, by last frame's others.
+M1's own checks had looked at whole frames and at frame times; none of them
+asked whether a light reached the surface it was meant for.
+
+**The fix (`cd6d5c3`).** `world.ts` adds every light of the frame first
+(`shine()`). The renderer no longer keeps a separate lit batch or `layer()`:
+it draws in queue order, a draw call per material run, and counts lights that
+arrive late (`lateLights`, which must be 0). Two test files hold this: the
+order on a fake GL, and the order of every track at every beat.
+
+**Result on the fixed tree.** 42 of 42, two of them only on a second run:
+
+- *Apex, world streaming off* ran out of the script's 240 s wait in the full
+  pass and passed alone in about 100 s (362 frames, 6.6 draw calls). **The
+  cause of the first failure was not found.** The full pass runs two browsers
+  on two processor cores with a software renderer; that is the likeliest
+  reason and it is a guess. The wait is now 480 s and says where the run was
+  when it gives up.
+- *Velocity, held frame at beat 60* was the script's mistake: the player was
+  high in a jump and no lit surface was within reach of any light, so
+  switching the lights off changed nothing. The check now draws once more with
+  lights reaching four times as far before it complains.
+
+Every reference run cleared in one attempt at the reference step count. Draw
+calls per frame: 4 to 5 on Low, 5.7 to 6.8 on High (8 at most). Lights: 1.3
+to 2.1 on average, 6 at most. Heap flat at 9.5 to 10.1 MB. The pass prints
+frame times of 240 to 375 ms; they are a software renderer with two browsers
+sharing two cores and say nothing about performance.
+
+## M2 report
+
+**What was built** (the builder table and the rules are in `README.md`,
+"Things that move")
+
+- **Channels.** A channel is one event per attempt. It is fired by the beat
+  (`timer`), by touch (`trigger`, a node in the air; `plate`, a strip on the
+  ground) or by a crumbling platform when it is first stood on. Pieces answer
+  it. The run remembers only the step each channel fired at.
+- **Platforms that travel** (`movingSlab`, `liftSlab`, `movingBlock`,
+  `movingSpikes`): to and fro on the beat, carrying the player up and down.
+  Sideways they slide under the player: speed along the track still belongs
+  to the song alone.
+- **Platforms that break** (`crumble`, `crumbleAt`): whole until touched, gone
+  a fixed number of beats later, whole again on the next attempt.
+- **Pieces that answer** (`reactBlock`, `reactSlab`, `reactSpikes`): move over
+  a set time, appear, or vanish when their channel fires.
+- **Zones** (`floatZone`, `heavyZone`, `liftZone`, `zone`): light or heavy
+  gravity stretches or shortens a jump in time and leaves its height alone, so
+  a jump still lands on the beat grid; a lift zone pushes up or down, held to
+  a top speed.
+- **Events** for sound, debris, light and camera: channel fired, platform
+  broken, zone entered or left, surface struck. `game.ts` answers each with a
+  sound and particles from the existing pool.
+- **Tools.** 16 new operations in the level document, checked by the same
+  table as the old ones; checker rules (a platform no faster than 8 cells a
+  beat, a reaction 12, no overlapping zones, no channel without a source and
+  a listener); the solver steps through all of it unaided; world streaming
+  holds a moving piece by the whole box it sweeps.
+- **`levels/lab.json`, "Interaction Lab".** A test bench of 80 beats with one
+  section per mechanic. Not a track, not in the menu: open the dev build with
+  `?level=/levels/lab.json`.
+
+**Is 2.6 unchanged?** The body of every reference run (five tracks and one
+Daily Remix) is bit-identical: position, speed and state hashed at every
+step, the same hashes before and after (`tests/golden.test.ts`). The level
+signatures that stored best runs are matched by are the ones 2.6 computes.
+Two things did change and are stated here rather than hidden:
+
+- The simulation now also reports "surface struck" (`Ev.Bump`), and that
+  happens on 2.6 tracks too (Overdrive 1, Quantum 2, Apex 7 times a run). It
+  adds a spark and a sound where a ship scrapes a ceiling. It does not change
+  any run.
+- Daily Remix put a moved part's saws back in step by adding to their phase
+  where it should have taken away. For 2.6's saws the two are the same thing
+  (every part is a whole number of half swings long), which is why nothing was
+  ever seen; for a platform with a five-beat swing it is not. Corrected, with
+  a test; every stored remix order still clears with its stored run.
+
+**Checked**
+
+- 307 tests (300 before the last additions): 27 on the mechanics one at a
+  time, 4 that the picture draws each moving piece exactly where it is solid
+  (2322 frames of the lab run), 6 golden hashes, 7 on Daily Remix with
+  channels and platforms, 10 on the document format. Same inputs give the
+  same run step for step; a snapshot taken mid-air on a lift with a channel
+  half-way through its move resumes to the identical run, which is what
+  practice checkpoints use.
+- `tsc` clean; `npm run build`.
+- The lab played in the browser by the checker's own run, one held frame per
+  section looked at: lift, light gravity with its node, the opened wall,
+  the platform breaking, the plate and its bridge, the timed spikes, heavy
+  gravity, the ship through both lift zones. No death, no late light, every
+  expected event once, 3 to 5 draw calls a frame.
+- Seen there and fixed: a wall that had sunk into the ground still showed
+  through the floor (moving pieces are now drawn before the floor); a lift's
+  rail was drawn across the platform itself.
+- The regression pass again, on the tree with M2 in it: 42 of 42 in one go,
+  36 minutes. Apex with world streaming off, which ran out of time once on
+  the M1 tree, passed here in the full pass too. The pass plays the five
+  2.6 tracks; the lab is not part of it.
+
+**Limits and loose ends**
+
+- Carrying is vertical only, by design. A platform that carried the player
+  sideways would take the player off the beat.
+- A channel fires once per attempt. There is no re-arming and no logic
+  between channels; nothing planned for the six tracks needs either.
+- A part of a track can only be moved by Daily Remix together with everything
+  its channels touch; otherwise the remix refuses with a message naming the
+  beat. The M5 tracks have to be written with that in mind.
+- The route strip in the level card (`levels/route.ts`) does not show zones
+  or moving pieces yet (it does not show mini or dual either). Left for M6.
+- The effects and sounds were heard by nobody: there is no audio in the
+  headless browser. The sounds are synthesised by the same code path as the
+  existing ones, and that is all that can be said.
+- Look and feel were judged from still frames on a software renderer.
+
+## Decisions (owner, 2026-12-05)
+
+1. **Records and progression.** Keep everything earned. The old best
+   percentage of each track stands until it is beaten. Achievements, stars,
+   shards, cosmetics and historical statistics are preserved. Stored best-run
+   ghosts of the five redesigned tracks are dropped and old run codes are
+   retired; new 3.0 runs set new bests and ghosts. Applied in M6.
+2. **Soundtracks.** All five existing soundtracks may be rewritten freely:
+   new compositions and arrangements that fit the redesigned tracks. They need
+   not stay recognisable. The sixth track has its own. Done in M4.
+3. **Real devices.** The owner tests on an Acer Chromebook and a phone at M7,
+   with a dedicated testing build, a checklist and a performance report
+   prepared for it. Headless results are never presented as device results.
+4. **Name of the sixth track.** Proposed at M4, once its identity is set.
+5. **Regression pass before M2.** Done; see "Regression pass after M1".
+6. **Version and workflow.** 2.6.0 until the release; same branch; no pull
+   request until the release.

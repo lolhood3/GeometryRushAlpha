@@ -72,6 +72,7 @@ function check(): void {
   const c = report.counts;
   console.log(`${doc.meta.name} (${doc.meta.id}) · ${doc.meta.bpm} BPM · ${level.endBeat} beats · ${Math.floor(report.seconds / 60)}:${String(Math.round(report.seconds % 60)).padStart(2, '0')}`);
   console.log(`  ${doc.steps.length} steps → ${c.spikes} spikes, ${c.saws} saws, ${c.solids} solids, ${c.pits} pits, ${c.pads} pads, ${c.orbs} orbs, ${c.gates} gates`);
+  if (c.moving + c.zones + c.nodes + c.channels > 0) console.log(`  that move or answer: ${c.moving} pieces, ${c.channels} channels, ${c.nodes} nodes and plates, ${c.zones} zones`);
   for (const n of report.notes) console.log(`note     ${n}`);
   for (const p of report.problems) console.log(`error    ${p}`);
   if (!report.ok || !report.toggles) {

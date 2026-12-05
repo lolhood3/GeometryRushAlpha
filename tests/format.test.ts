@@ -65,7 +65,7 @@ for (const id of LEVEL_IDS) {
 }
 
 test('level format: every method of the builder has a step, and every step a method', () => {
-  const internal = ['constructor', 'x', 'end', 'build', 'push', 'spikeRow'];
+  const internal = ['constructor', 'x', 'end', 'build', 'push', 'spikeRow', 'channel', 'travel', 'answer', 'crumbling'];
   const methods = Object.getOwnPropertyNames(LevelBuilder.prototype).filter((m) => !internal.includes(m)).sort();
   const steps = Object.keys(OPS).filter((o) => o !== 'note').sort();
   assert.deepEqual(steps, methods);

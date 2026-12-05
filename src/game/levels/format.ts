@@ -1,4 +1,4 @@
-import { Gate, Orb, Pad, Style } from '../sim/constants.ts';
+import { Gate, Orb, Pad, Style, Zone } from '../sim/constants.ts';
 import {
   LevelBuilder, traceBuilders, type BuilderTrace, type Difficulty, type Level, type LevelMeta, type Theme,
 } from '../sim/level.ts';
@@ -69,6 +69,7 @@ const PAD = lower(Pad);
 const ORB = lower(Orb);
 /** Speed gates come from `speeds`; dual and solo gates have steps of their own because they need a mirror line. */
 const GATE = lower(Gate, ['Speed', 'Dual', 'Solo']);
+const ZONE = lower(Zone);
 
 type Kind =
   | { t: 'num'; min?: number; max?: number }
@@ -76,7 +77,8 @@ type Kind =
   | { t: 'bool' }
   | { t: 'text'; max: number }
   | { t: 'name'; of: Names }
-  | { t: 'move' };
+  | { t: 'move' }
+  | { t: 'react' };
 
 interface Param { name: string; kind: Kind; optional: boolean; about: string }
 
@@ -91,6 +93,13 @@ const beat = p('beat', BEAT, 'beat it is centred on');
 const b0 = p('b0', BEAT, 'beat it starts at');
 const b1 = p('b1', BEAT, 'beat it ends at');
 const style = opt('style', { t: 'name', of: STYLE }, 'how it is drawn: block, slab or ceiling (default block)');
+const WIDTH = num(0.05, 400);
+const CHANNEL = int(0, 99);
+const travel = p('move', { t: 'move' }, 'travel: { dx, dy, period, phase }');
+const react = p('react', { t: 'react' }, 'what it does when its channel fires: { on, dx, dy, over, after, vanish, hidden }');
+const channel = p('channel', CHANNEL, 'the channel it fires: any whole number from 0 to 99');
+const y0 = p('y0', HEIGHT, 'bottom');
+const y1 = p('y1', HEIGHT, 'top');
 
 export interface OpInfo { params: Param[]; about: string }
 
@@ -115,6 +124,23 @@ export const OPS: Record<string, OpInfo> = {
   dual: { about: 'Starts dual mode: a twin mirrored in the line y = mirror.', params: [beat, p('mirror', HEIGHT, 'height of the mirror line'), opt('y', HEIGHT, 'where its frame is drawn (default 1.5)')] },
   solo: { about: 'Ends dual mode.', params: [beat, p('mirror', HEIGHT, 'height of the mirror line'), opt('y', HEIGHT, 'where its frame is drawn (default 1.5)')] },
   shard: { about: 'Collectable shard. A track has exactly three.', params: [beat, p('y', HEIGHT, 'height')] },
+  // Dynamics (3.0): platforms that travel or break, pieces that answer a channel, zones.
+  movingSlab: { about: 'Thin platform that travels to and fro in time with the song.', params: [beat, p('w', WIDTH, 'width in cells'), p('top', HEIGHT, 'height of its upper surface at rest'), travel] },
+  liftSlab: { about: 'Platform that goes up and down and is at one end of its travel as the player arrives.', params: [beat, p('w', WIDTH, 'width in cells'), p('from', HEIGHT, 'where its upper surface is when the player arrives'), p('to', HEIGHT, 'where it is half a period later'), opt('period', num(0.25, 64), 'beats there and back (default 4)')] },
+  movingBlock: { about: 'Solid block that travels to and fro.', params: [b0, b1, y0, y1, travel, style] },
+  movingSpikes: { about: 'Spikes that travel to and fro: with the travel of a platform they stay on it.', params: [beat, p('n', int(1, 64), 'how many'), p('y', HEIGHT, 'height they stand on at rest'), travel, opt('down', { t: 'bool' }, 'hanging from a ceiling'), opt('small', { t: 'bool' }, 'half-height spikes')] },
+  crumble: { about: 'Platform that breaks up a set time after it is first touched.', params: [b0, b1, p('top', HEIGHT, 'height of its upper surface'), opt('hold', num(0.1, 16), 'beats it lasts once touched (default 1)')] },
+  crumbleAt: { about: 'Breaking platform centred on a beat.', params: [beat, p('w', WIDTH, 'width in cells'), p('top', HEIGHT, 'height of its upper surface'), opt('hold', num(0.1, 16), 'beats it lasts once touched (default 1)')] },
+  timer: { about: 'Fires a channel at a beat of the song, whatever the player does.', params: [channel, p('beat', num(0, 4000), 'the beat it fires at')] },
+  trigger: { about: 'Node in the air that fires a channel when touched.', params: [beat, p('y', HEIGHT, 'height'), channel] },
+  plate: { about: 'Plate set into a surface that fires a channel when stood on.', params: [b0, b1, p('y', HEIGHT, 'height of the surface it is set into'), channel] },
+  reactBlock: { about: 'Solid block that moves, appears or breaks up when a channel fires.', params: [b0, b1, y0, y1, react, style] },
+  reactSlab: { about: 'Thin platform that moves, appears or breaks up when a channel fires.', params: [beat, p('w', WIDTH, 'width in cells'), p('top', HEIGHT, 'height of its upper surface at rest'), react] },
+  reactSpikes: { about: 'Spikes that move, appear or go when a channel fires.', params: [beat, p('n', int(1, 64), 'how many'), p('y', HEIGHT, 'height they stand on at rest'), react, opt('down', { t: 'bool' }, 'hanging from a ceiling'), opt('small', { t: 'bool' }, 'half-height spikes')] },
+  zone: { about: 'Region that changes how the player moves while inside it.', params: [b0, b1, y0, y1, p('kind', { t: 'name', of: ZONE }, 'gravity (stretches airtime by v) or lift (pushes up by v)'), p('v', num(-60, 60), 'gravity: 0.25 to 4; lift: cells per beat squared, negative for down')] },
+  floatZone: { about: 'Light gravity: a jump rises as high as ever and lasts two beats.', params: [b0, b1, y0, y1] },
+  heavyZone: { about: 'Heavy gravity: a jump rises as high as ever and lasts half a beat.', params: [b0, b1, y0, y1] },
+  liftZone: { about: 'A steady push upwards (or, negative, downwards).', params: [b0, b1, y0, y1, p('push', num(-60, 60), 'cells per beat squared; gravity is 17.6')] },
   pit: { about: 'Hole in the ground between two beats.', params: [b0, b1] },
   pitAt: { about: 'Hole in the ground centred on a beat.', params: [beat, p('w', num(0.05, 400), 'width in cells')] },
   theme: { about: 'Changes to another colour set.', params: [beat, p('theme', int(0, 15), 'position in meta.themes, from 0')] },
@@ -127,6 +153,8 @@ export const OPS: Record<string, OpInfo> = {
 const DIFFICULTIES: Difficulty[] = ['Easy', 'Normal', 'Hard', 'Harder', 'Insane'];
 const THEME_KEYS: (keyof Theme)[] = ['sky0', 'sky1', 'accent', 'accent2', 'hazard'];
 const MOVE_KEYS = ['dx', 'dy', 'period', 'phase'];
+const REACT_NUMS: Record<string, [number, number]> = { dx: [-60, 60], dy: [-60, 60], over: [0, 64], after: [0, 64] };
+const REACT_KEYS = ['on', ...Object.keys(REACT_NUMS), 'vanish', 'hidden'];
 
 // ── Check ──────────────────────────────────────────────────────────────────
 
@@ -187,6 +215,17 @@ function checkValue(v: unknown, kind: Kind, at: string, errors: string[]): void 
         else if (!isNum(v[k])) errors.push(`${at}.${k}: expected a number, found ${describe(v[k])}`);
       }
       if (isNum(v.period) && v.period <= 0) errors.push(`${at}.period: must be more than 0`);
+      return;
+    case 'react':
+      if (!isObj(v)) { errors.push(`${at}: expected { on, dx, dy, over, after, vanish, hidden }, found ${describe(v)}`); return; }
+      for (const k of Object.keys(v)) {
+        const x = v[k];
+        if (!REACT_KEYS.includes(k)) errors.push(`${at}.${k}: not part of a reaction.${nearest(k, REACT_KEYS)}`);
+        else if (k === 'vanish' || k === 'hidden') { if (typeof x !== 'boolean') errors.push(`${at}.${k}: expected true or false, found ${describe(x)}`); }
+        else if (!isNum(x)) errors.push(`${at}.${k}: expected a number, found ${describe(x)}`);
+        else if (k !== 'on' && (x < REACT_NUMS[k][0] || x > REACT_NUMS[k][1])) errors.push(`${at}.${k}: ${x} is outside ${REACT_NUMS[k][0]} to ${REACT_NUMS[k][1]}`);
+      }
+      if (!Number.isInteger(v.on) || (v.on as number) < 0 || (v.on as number) > 99) errors.push(`${at}.on: the channel it answers, a whole number from 0 to 99; found ${describe(v.on)}`);
   }
 }
 

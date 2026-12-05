@@ -212,8 +212,59 @@ look the same everywhere. Blocks and slabs are lit, with a bevel that gives
 them relief, and the ground is `Shape.Floor`: a floor in perspective below the
 track line with pools of light on it. Lit shapes are drawn by a program of
 their own (`LIT_FS` in `src/engine/gfx/shaders.ts`) so that nothing else pays
-for the lighting; within one batch the renderer draws lit shapes first.
-The Low preset draws neither lights nor the grid.
+for the lighting. The Low preset draws neither lights nor the grid.
+
+The renderer draws shapes in exactly the order they are given. Every change
+between lit and emissive shapes is one draw call, so the track hands them over
+in groups: all lights, pieces that move and the floor (lit), the floor's line
+and shade (emissive), slabs and blocks (lit), then hazards, items and
+everything else (emissive). Pieces that move come before the floor so that one
+which sinks below the track line goes into the ground instead of lying on it. Every
+light has to be added before the first shape of a frame; `renderer.lateLights`
+counts the ones that were not and must stay 0.
+
+```bash
+npm run regress                       # the whole pass: about 40 checks, slow
+npm run regress -- --only frames      # runs | frames | flows
+npm run regress -- --tracks apex --jobs 2
+npm run regress -- --match "streaming off"   # checks whose name contains the text
+```
+
+`scripts/regress.mjs` plays every track in a headless browser on every quality
+preset and lighting configuration, compares what was drawn with a second
+drawing made one shape at a time, and walks deaths, restarts, practice
+checkpoints, pause and laps. It writes `regress-report/report.md`. It needs
+Chrome or Chromium (`CHROME_PATH`), as the visual checks do.
+
+## Things that move (3.0, in progress)
+
+The simulation can now change the track during a run. All of it happens in the
+fixed 240 Hz step and all of its state is in the snapshot, so replays,
+practice checkpoints and the solver treat it like everything else. A track
+that uses none of it is simulated exactly as in 2.6 (`tests/golden.test.ts`
+holds the proof: a hash of every step of every reference run).
+
+| In the builder | What it is |
+|---|---|
+| `movingSlab`, `liftSlab`, `movingBlock`, `movingSpikes` | Pieces that travel to and fro in time with the song. A platform carries whoever stands on it, up and down. Sideways it slides underneath: the song alone moves the player along. |
+| `crumble`, `crumbleAt` | A platform that breaks up a set number of beats after it is first touched. |
+| `trigger`, `plate`, `timer` | What fires a **channel**: a node touched in the air, a plate stood on, or a beat of the song. A channel fires once in an attempt. |
+| `reactBlock`, `reactSlab`, `reactSpikes` | Pieces that answer a channel: they move (`dx`, `dy` over `over` beats, `after` a delay), appear (`hidden`) or break up (`vanish`). |
+| `floatZone`, `heavyZone`, `zone` | Gravity zones stretch time for everything vertical: at 2 a jump rises as high as ever and lasts two beats; at 0.5, half a beat. |
+| `liftZone` | A steady push up or down. |
+
+Where a moving piece is at any beat is one pure function (`placeOf` in
+`src/game/sim/level.ts`) that the simulation and the picture both use, so what
+is drawn is what is solid. The simulation reports what happened as events
+(`Ev.Channel`, `Ev.Break`, `Ev.Zone`, `Ev.Bump`); sound, debris and sparks
+hang off those and nothing else. Every builder method above is also a step of
+the level format, and `npm run level -- check` reports a channel nothing
+fires, a trigger nothing answers, overlapping zones and platforms too fast to
+follow.
+
+`levels/lab.json` is a test bench with one section for each of these. It is
+not one of the tracks: open
+`http://localhost:5173/?level=/levels/lab.json` in a development build.
 
 ## Visual checks
 

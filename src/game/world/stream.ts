@@ -158,13 +158,17 @@ export const pieceSeed = (id: number, salt = 3): number => hash01(id, salt);
 export const tileCount = (o: Obj): number => Math.max(1, Math.round((o.x1 - o.x0) / TILE));
 export const tileLeft = (o: Obj, k: number): number => o.x0 + k * TILE;
 export const tileRight = (o: Obj, k: number, n: number): number => (k === n - 1 ? o.x1 : o.x0 + (k + 1) * TILE);
-export const isLong = (o: Obj): boolean => o.kind === Kind.Solid && o.x1 - o.x0 > LONG;
+/** A piece that moves is one piece however long it is: only what stays put is cut into tiles. */
+export const isLong = (o: Obj): boolean => o.kind === Kind.Solid && !o.dyn && o.x1 - o.x0 > LONG;
 
 /** The stretch of the track a piece occupies for streaming: it starts to build as its left edge comes up and to break once its right edge is behind. */
 export function pieceLeft(o: Obj, gateX: Float64Array): number {
+  // A piece that moves, a zone and a plate take up their whole box: for a moving piece that is everywhere it can be.
+  if (o.dyn || o.kind === Kind.Zone || o.kind === Kind.Trigger) return o.x0;
   return o.kind === Kind.Solid || o.kind === Kind.Saw ? o.x0 : o.kind === Kind.Spike ? o.x - 0.5 : o.kind === Kind.Gate ? gateX[o.id] - 0.6 : o.x - 0.7;
 }
 export function pieceRight(o: Obj, gateX: Float64Array): number {
+  if (o.dyn || o.kind === Kind.Zone || o.kind === Kind.Trigger) return o.x1;
   return o.kind === Kind.Solid || o.kind === Kind.Saw ? o.x1 : o.kind === Kind.Spike ? o.x + 0.5 : o.kind === Kind.Gate ? gateX[o.id] + 0.6 : o.x + 0.7;
 }
 

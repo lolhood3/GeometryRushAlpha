@@ -1,5 +1,5 @@
 import { BUCKET, Kind, Mode, Style } from '../sim/constants.ts';
-import type { Level } from '../sim/level.ts';
+import { beatAtX, placeOf, type Level, type Place } from '../sim/level.ts';
 import { Sim, type Snapshot } from '../sim/sim.ts';
 
 export interface SolveOptions {
@@ -64,6 +64,7 @@ export function solve(level: Level, options: Partial<SolveOptions> = {}): SolveR
   const ratio = Math.round(opt.fine / opt.grid);
   const tickOf = (slot: number, k: number) => Math.max(0, Math.round((slot / opt.fine + offsets[k]) * tpb));
 
+  const place: Place = { dx: 0, dy: 0, there: true, t: 0 };
   const visited = new Set<string>();
   const stack: Frame[] = [];
   const path: number[] = [];
@@ -84,7 +85,13 @@ export function solve(level: Level, options: Partial<SolveOptions> = {}): SolveR
         const o = level.objs[id];
         if (xa < o.x0 - 0.5 || xa > o.x1 + 0.5) continue;
         if (o.kind === Kind.Solid) {
-          if (o.style === Style.Ground) floor = Math.max(floor, o.y1);
+          if (o.dyn) {
+            // Where it will be when the player gets there, as far as can be told now.
+            const t = o.chan >= 0 ? sims[0].fired[o.chan] : -1;
+            placeOf(o, beatAtX(level, xa), t < 0 ? -1 : t * sims[0].dB, place);
+            if (!place.there || xa < o.cx0 + place.dx - 0.5 || xa > o.cx1 + place.dx + 0.5) continue;
+            blocked.push([o.cy0 + place.dy, o.cy1 + place.dy]); obstructed = true;
+          } else if (o.style === Style.Ground) floor = Math.max(floor, o.y1);
           else if (o.style === Style.Ceiling) ceil = Math.min(ceil, o.y0);
           else { blocked.push([o.y0, o.y1]); obstructed = true; }
         } else if (o.kind === Kind.Saw) {
@@ -150,6 +157,13 @@ export function solve(level: Level, options: Partial<SolveOptions> = {}): SolveR
       let u = 0;
       for (let i = 0; i < s.used.length; i++) u = (u * 31 + s.used[i] * (i + 7)) | 0;
       k += ',' + u;
+      // Dynamics: when each channel fired decides where its pieces are from here on, so two runs that are in the
+      // same place with a platform cracked at different moments are not the same state.
+      if (s.fired.length > 0) {
+        let c = 0;
+        for (let i = 0; i < s.fired.length; i++) c = (c * 131 + (s.fired[i] + 2) * (i + 3)) | 0;
+        k += ';' + c;
+      }
     }
     return k;
   };

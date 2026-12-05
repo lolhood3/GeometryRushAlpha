@@ -3,7 +3,9 @@ import { test } from 'node:test';
 import { Particles } from '../src/engine/particles.ts';
 import type { Renderer } from '../src/engine/gfx/renderer.ts';
 import { Shape } from '../src/engine/gfx/renderer.ts';
+import { readFileSync } from 'node:fs';
 import { buildDaily } from '../src/game/levels/daily.ts';
+import { loadLevel } from '../src/game/levels/format.ts';
 import { LEVEL_IDS, getLevel } from '../src/game/levels/index.ts';
 import { WorldRenderer, type WorldView } from '../src/game/render/world.ts';
 import type { Palette } from '../src/game/render/theme.ts';
@@ -33,7 +35,9 @@ class Recorder {
   flush(): void { this.order += '|'; }
 }
 
-const LEVELS: Level[] = [...LEVEL_IDS.map(getLevel), buildDaily('2026-12-04').level];
+/** The test bench of the interaction framework: platforms that travel and break, zones, triggers. */
+const LAB = loadLevel(JSON.parse(readFileSync(new URL('../levels/lab.json', import.meta.url), 'utf8')));
+const LEVELS: Level[] = [...LEVEL_IDS.map(getLevel), buildDaily('2026-12-04').level, LAB];
 const CASES = [
   { name: 'full detail', detail: 2, still: false },
   { name: 'movement only', detail: 1, still: false },

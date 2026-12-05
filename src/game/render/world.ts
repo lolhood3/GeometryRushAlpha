@@ -2,8 +2,8 @@ import { mix, pack, type RGB } from '../../engine/gfx/color.ts';
 import { Lit, Shape, type Renderer } from '../../engine/gfx/renderer.ts';
 import { TAU } from '../../engine/math.ts';
 import { PShape, type ParticleInit, type Particles } from '../../engine/particles.ts';
-import { Gate, Kind, Orb, Pad, Style } from '../sim/constants.ts';
-import type { Level, Obj } from '../sim/level.ts';
+import { Gate, Kind, Orb, Pad, React, Style, Zone } from '../sim/constants.ts';
+import { placeOf, type Level, type Obj, type Place } from '../sim/level.ts';
 import {
   BROKEN, ChunkState, LANDED, SEEN_MOVING, TICK_UNIT, TILE, WorldStream, pieceLeft, pieceRight, pieceSeed,
   tileCount, tileLeft, tileRight, type IdList,
@@ -53,9 +53,23 @@ export interface WorldView {
   still: boolean;
   /** How much the building and breaking show: 0 fades only (reduced motion), 1 moves, 2 also trails light and sparks. */
   detail: number;
+  /** The step at which each channel of the track fired in this attempt, or -1 (see `Sim.fired`), and the beats in a step. Left out, nothing has fired. */
+  fired?: Int32Array;
+  dB?: number;
 }
 
 const tmp = { x: 0, y: 0 };
+/** Where the dynamic piece being drawn is. */
+const plc: Place = { dx: 0, dy: 0, there: true, t: 0 };
+/** What a zone looks like, by what it does: light gravity, heavy gravity, a push up, a push down. */
+const ZONE_LIGHT: RGB = [0.5, 0.95, 1];
+const ZONE_HEAVY: RGB = [1, 0.62, 0.3];
+const ZONE_UP: RGB = [0.55, 1, 0.6];
+const ZONE_DOWN: RGB = [1, 0.5, 0.75];
+export function zoneColor(sub: number, v: number): RGB {
+  if (sub === Zone.Gravity) return v >= 1 ? ZONE_LIGHT : ZONE_HEAVY;
+  return v >= 0 ? ZONE_UP : ZONE_DOWN;
+}
 /** The parts the solids are drawn in. */
 const FLOOR = 0, FLOOR_LINE = 1, BLOCKS = 2;
 const MAX_STREAKS = 48;
@@ -117,6 +131,9 @@ export class WorldRenderer {
   private blockFill = 0;
   private slabFill = 0;
   private glow = 0;
+  /** The colour of everything that has to do with a channel: what fires it and what answers it. */
+  private signal = 0;
+  private hazardLine = 0;
   /** First and last tile of each long solid that are in place this frame. */
   private lo = new Int32Array(0);
   private hi = new Int32Array(0);
@@ -168,6 +185,7 @@ export class WorldRenderer {
     const glow = 0.28 + pulse * 0.35;
     this.groundFill = groundFill; this.accent = accent; this.accentSoft = accentSoft;
     this.blockFill = blockFill; this.slabFill = slabFill; this.glow = glow;
+    this.signal = pack(p.accent2); this.hazardLine = hazard;
 
     const held = st.loaded;
     const objs = L.objs;
@@ -193,6 +211,8 @@ export class WorldRenderer {
       r.shape(Shape.Fade, f[k], f[k + 1], f[k + 2], f[k + 3], Math.PI, this.streakFill[i], 0, 0, 0, 0, 1.4);
     }
     pen[PY] = 0; pen[PA] = 1; pen[PG] = 1; pen[PROT] = 0;
+    // What a breaking platform shows on its face: emissive, so it follows the lit pieces in one go.
+    if (L.dynamic) this.faces(r, st, n, v);
 
     // Beat ruler along the ground: the level's rhythm made visible.
     for (let ci = 0; ci < n; ci++) {
@@ -222,6 +242,15 @@ export class WorldRenderer {
         if (u > 0 && (list.marks[i] & BROKEN) === 0) { list.marks[i] |= BROKEN; this.shed(pieceLeft(o, gx), pieceRight(o, gx), o.y - 0.4, o.y + 0.4, p.hazard, 2); }
         this.pose(t, u, o.id);
         if (o.kind === Kind.Spike) {
+          if (o.dyn) {
+            // Where its travel or its channel has put it; not drawn while it is not part of the track.
+            this.where(o, v);
+            if (!plc.there) continue;
+            pen[PY] += plc.dy;
+            put(r, Shape.Tri, o.x + plc.dx, o.y, 0.44, o.h / 2 - 0.03, (o.sub === 1 ? Math.PI : 0) + pen[PROT],
+              hazardFill, hazard, 0.07, 0.3, 0.32 + pulse * 0.25, 0.03);
+            continue;
+          }
           this.land(list, i, t, xb, o.x, o.y - o.h / 2, 0.44, p.hazard);
           put(r, Shape.Tri, o.x, o.y, 0.44, o.h / 2 - 0.03, (o.sub === 1 ? Math.PI : 0) + pen[PROT],
             hazardFill, hazard, 0.07, 0.3, 0.32 + pulse * 0.25, 0.03);
@@ -239,6 +268,12 @@ export class WorldRenderer {
         const t = st.build(list.from[i]), u = st.dissolve(list.to[i]);
         if (t <= 0 || u >= 1) continue;
         const o = objs[list.ids[i]];
+        if (o.kind === Kind.Zone || o.kind === Kind.Trigger) {
+          // Regions and what fires a channel fade in and out where they are: a zone that fell into place would be read as a thing.
+          pen[PY] = 0; pen[PG] = 1; pen[PROT] = 0; pen[PA] = t * (1 - u);
+          if (o.kind === Kind.Zone) this.zone(r, o, v); else this.trigger(r, o, v);
+          continue;
+        }
         const taken = o.kind !== Kind.Gate && v.used[o.slot] !== 0;
         if (u > 0 && (list.marks[i] & BROKEN) === 0) {
           list.marks[i] |= BROKEN;
@@ -282,6 +317,21 @@ export class WorldRenderer {
     const held = st.loaded;
     const objs = v.level.objs;
     const p = v.palette;
+    if (part === FLOOR && v.level.dynamic) {
+      // Pieces that move come first of all, under the floor: one that sinks below the track line goes into the
+      // ground instead of lying on top of it, and shows again where the ground is open. They are lit, as the floor
+      // is, so this adds no draw call.
+      for (let ci = 0; ci < n; ci++) {
+        const solids = held[ci].solids;
+        for (let i = 0; i < solids.n; i++) {
+          const o = objs[solids.ids[i]];
+          if (!o.dyn) continue;
+          const t = st.build(solids.from[i]), u = st.dissolve(solids.to[i]);
+          if (t > 0 && u < 1) this.dynamic(r, o, v, t, u, BLOCKS);
+        }
+      }
+      pen[PY] = 0; pen[PA] = 1; pen[PG] = 1; pen[PROT] = 0;
+    }
     for (let ci = 0; ci < n; ci++) {
       const spans = held[ci].spans;
       for (let i = 0; i < spans.n; i++) {
@@ -322,6 +372,11 @@ export class WorldRenderer {
         const t = st.build(xb), u = st.dissolve(solids.to[i]);
         if (t <= 0 || u >= 1) continue;
         const o = objs[solids.ids[i]];
+        if (o.dyn) {
+          // The piece itself was drawn before the floor; its rail and outline go with the floor's line.
+          if (part === FLOOR_LINE) this.dynamic(r, o, v, t, u, part);
+          continue;
+        }
         if ((o.style === Style.Ground) !== ground) continue;
         if (u > 0 && (solids.marks[i] & BROKEN) === 0) { solids.marks[i] |= BROKEN; this.shed(o.x0, o.x1, o.y - o.h / 2, o.y + o.h / 2, p.accent, 3); }
         this.pose(t, u, o.id);
@@ -330,6 +385,143 @@ export class WorldRenderer {
         if (part !== FLOOR_LINE) this.streak(t, o.x, o.y + o.h / 2, o.w / 2, p.accent);
       }
     }
+  }
+
+  /** Fills `plc` with where a dynamic piece is now. */
+  private where(o: Obj, v: WorldView): void {
+    const at = o.chan >= 0 && v.fired ? v.fired[o.chan] : -1;
+    placeOf(o, v.beat, at < 0 ? -1 : at * (v.dB ?? 0), plc);
+  }
+
+  /**
+   * A solid that moves or answers a channel. Before the lit pieces (`FLOOR_LINE`) it draws what tells the player
+   * what it will do: the rail it travels on, or the outline of where it will appear. With them (`BLOCKS`) it
+   * draws the piece itself where it is. It is always drawn where it is solid, to the step.
+   */
+  private dynamic(r: Renderer, o: Obj, v: WorldView, t: number, u: number, part: number): void {
+    this.where(o, v);
+    // It fades with the track; it does not fall into place, because where it is drawn is where it is solid.
+    pen[PY] = 0; pen[PG] = 1; pen[PROT] = 0; pen[PA] = t * (1 - u);
+    if (t < 1 || u > 0) this.stats.moving += part === BLOCKS ? 1 : 0;
+    const cx = (o.cx0 + o.cx1) / 2, cy = (o.cy0 + o.cy1) / 2, hw = (o.cx1 - o.cx0) / 2, hh = (o.cy1 - o.cy0) / 2;
+    if (part === FLOOR_LINE) {
+      if (plc.there && (o.mx !== 0 || o.my !== 0)) {
+        // The rail: the whole of its travel, as a saw's, in the two stretches the piece itself does not cover.
+        const rail = fade(this.accent, 0.3), stop = fade(this.accent, 0.5);
+        if (Math.abs(o.mx) > Math.abs(o.my)) {
+          const a = Math.abs(o.mx), left = a + plc.dx, right = a - plc.dx;
+          if (left > 0.05) put(r, Shape.Box, cx - a - hw + left / 2, cy, left / 2, 0.03, 0, rail, 0, 0, 0, 0, 0.02);
+          if (right > 0.05) put(r, Shape.Box, cx + a + hw - right / 2, cy, right / 2, 0.03, 0, rail, 0, 0, 0, 0, 0.02);
+        } else {
+          const a = Math.abs(o.my), below = a + plc.dy, above = a - plc.dy;
+          if (below > 0.05) put(r, Shape.Box, cx, cy - a - hh + below / 2, 0.03, below / 2, 0, rail, 0, 0, 0, 0, 0.02);
+          if (above > 0.05) put(r, Shape.Box, cx, cy + a + hh - above / 2, 0.03, above / 2, 0, rail, 0, 0, 0, 0, 0.02);
+          put(r, Shape.Box, cx, cy + a + hh, 0.22, 0.03, 0, stop, 0, 0, 0, 0, 0.02);
+          put(r, Shape.Box, cx, cy - a - hh, 0.22, 0.03, 0, stop, 0, 0, 0, 0, 0.02);
+        }
+      }
+      if (!plc.there && plc.t < 1) {
+        // Not there yet: the outline of where it will be, breathing with the beat.
+        put(r, Shape.Box, cx + plc.dx, cy + plc.dy, hw, hh, 0, 0, fade(this.signal, 0.3 + v.pulse * 0.25), 0.04, 0, 0, 0.1);
+      }
+      return;
+    }
+    if (!plc.there) return;
+    let x = cx + plc.dx;
+    const breaking = (o.react & React.Vanish) !== 0;
+    if (breaking && plc.t > 0) {
+      // Going: it shakes harder as its time runs out. The shake is drawn only; it is solid where it stands.
+      if (this.detail > 0) {
+        x += Math.sin(v.beat * 53 + o.id) * 0.05 * plc.t;
+        pen[PY] += Math.sin(v.beat * 71 + o.id * 1.7) * 0.04 * plc.t;
+      }
+      pen[PG] = 1 + plc.t * 1.2;
+    }
+    pen[PY] += plc.dy;
+    // What answers a channel is outlined in the colour of what fires it; what breaks, in the colour of danger as it goes.
+    const line = breaking && plc.t > 0.5 ? this.hazardLine : o.chan >= 0 ? this.signal : this.accent;
+    if (o.style === Style.Slab) put(r, Shape.Box + Lit, x, cy, hw, hh, 0, this.slabFill, line, 0.07, 0.4, this.glow + 0.1, 0.12);
+    else put(r, Shape.Block + Lit, x, cy, hw, hh, 0, this.blockFill, line, 0.06, 0.35, this.glow, 0.05);
+  }
+
+  /**
+   * The faces of the platforms that break: cuts that show before it is touched that it will not hold, and once it
+   * is touched a bar that runs down with the time it has left.
+   */
+  private faces(r: Renderer, st: WorldStream, n: number, v: WorldView): void {
+    const held = st.loaded;
+    const objs = v.level.objs;
+    for (let ci = 0; ci < n; ci++) {
+      const solids = held[ci].solids;
+      for (let i = 0; i < solids.n; i++) {
+        const o = objs[solids.ids[i]];
+        if (!o.dyn || o.fire < 0 || o.fire !== o.chan) continue;
+        const t = st.build(solids.from[i]), u = st.dissolve(solids.to[i]);
+        if (t <= 0 || u >= 1) continue;
+        this.where(o, v);
+        if (!plc.there) continue;
+        pen[PY] = plc.dy; pen[PG] = 1; pen[PROT] = 0; pen[PA] = t * (1 - u);
+        const cy = (o.cy0 + o.cy1) / 2, hh = (o.cy1 - o.cy0) / 2, w = o.cx1 - o.cx0;
+        // Cuts a cell apart, kept clear of the ends.
+        const cuts = Math.max(1, Math.round(w) - 1);
+        for (let k = 1; k <= cuts; k++) put(r, Shape.Box, o.cx0 + plc.dx + (k * w) / (cuts + 1), cy, 0.035, hh * 0.72, 0, pack(DARK, 0.85), 0);
+        if (plc.t > 0) {
+          const left = (1 - plc.t) * (w / 2 - 0.1);
+          put(r, Shape.Box, o.cx0 + plc.dx + 0.1 + left, o.cy1 + 0.09, left, 0.035, 0, this.hazardLine, this.hazardLine, 0, 0.3, 0.6);
+        }
+      }
+    }
+    pen[PY] = 0; pen[PA] = 1; pen[PG] = 1; pen[PROT] = 0;
+  }
+
+  /** A zone: a tinted region with marks that drift the way it moves the player, in time with the song. */
+  private zone(r: Renderer, o: Obj, v: WorldView): void {
+    const c = zoneColor(o.sub, o.v);
+    const hw = o.w / 2, hh = o.h / 2;
+    put(r, Shape.Box, o.x, o.y, hw, hh, 0, pack(c, 0.07), pack(c, 0.55), 0.04, 0, 0, 0.25);
+    // Light gravity and a push up drift upwards; heavy gravity and a push down, downwards. Light and heavy differ in pace.
+    const up = o.sub === Zone.Gravity ? o.v >= 1 : o.v >= 0;
+    const pace = o.sub === Zone.Gravity ? (o.v >= 1 ? 0.25 : 1) : 0.5;
+    const gap = 2;
+    const rows = Math.max(1, Math.floor(o.h / gap));
+    const drift = this.detail === 0 ? 0.5 : ((v.beat * pace) % 1 + 1) % 1;
+    const fill = pack(c, 0.5);
+    const first = Math.max(0, Math.floor((pen[PL] - o.x0) / gap - 0.5));
+    const cols = Math.floor(o.w / gap);
+    for (let k = first; k < cols; k++) {
+      const x = o.x0 + (k + 0.5) * (o.w / cols);
+      if (x > pen[PR] + 1) break;
+      for (let j = 0; j < rows; j++) {
+        // Every other column half a step out, so the marks do not form bars.
+        const f = (j + drift + (k % 2) * 0.5) / rows;
+        const q = up ? f - Math.floor(f) : 1 - (f - Math.floor(f));
+        const y = o.y0 + q * o.h;
+        // Fainter towards the edges it enters and leaves by.
+        const a = Math.min(1, Math.min(q, 1 - q) * 5);
+        if (a <= 0.02) continue;
+        if (o.sub === Zone.Gravity) put(r, Shape.Circle, x, y, 0.09, 0.09, 0, fade(fill, a), 0);
+        else put(r, Shape.Tri, x, y, 0.2, 0.12, up ? 0 : Math.PI, fade(fill, a), 0);
+      }
+    }
+  }
+
+  /** What fires a channel: a node in the air, or a plate in a surface. Bright until it has fired, then spent. */
+  private trigger(r: Renderer, o: Obj, v: WorldView): void {
+    const fired = !!v.fired && v.fired[o.fire] >= 0;
+    const a = fired ? 0.28 : 1;
+    const line = fade(this.signal, a);
+    if (o.sub === 1) {
+      // A plate: a strip on the surface, with a mark at each end.
+      put(r, Shape.Box, o.x, o.y0 + 0.04, o.w / 2, 0.04, 0, line, line, 0, 0.5, fired ? 0.05 : 0.5 + v.pulse * 0.4, 0.03);
+      if (!fired) {
+        put(r, Shape.Tri, o.x0 + 0.14, o.y0 + 0.24, 0.12, 0.08, Math.PI, line, 0);
+        put(r, Shape.Tri, o.x1 - 0.14, o.y0 + 0.24, 0.12, 0.08, Math.PI, line, 0);
+      }
+      return;
+    }
+    const s = fired ? 0.3 : 0.42 + v.pulse * 0.06;
+    put(r, Shape.Hex, o.x, o.y, s, s, 0, 0, line, 0.07, 0.5, fired ? 0.05 : 0.5 + v.pulse * 0.3);
+    put(r, Shape.Box, o.x, o.y, s * 0.3, s * 0.3, Math.PI / 4, fired ? 0 : line, line, 0.04, 0, 0, 0.02);
   }
 
   /** One solid, or the stretch of a long one from `x0` to `x1`, as the pen stands. */
@@ -460,6 +652,15 @@ export class WorldRenderer {
       const items = held[ci].items;
       for (let i = 0; i < items.n; i++) {
         const o = objs[items.ids[i]];
+        if (o.kind === Kind.Zone) continue;
+        if (o.kind === Kind.Trigger) {
+          // A node that has not fired shines; a plate is part of the surface and does not.
+          if (o.sub === 0 && !(v.fired && v.fired[o.fire] >= 0)) {
+            pen[PY] = 0; pen[PA] = st.build(items.from[i]) * (1 - st.dissolve(items.to[i]));
+            if (pen[PA] > 0) this.glint(r, o.x, o.y, 2.6, v.palette.accent2, 0.55 + v.pulse * 0.25);
+          }
+          continue;
+        }
         if (o.kind !== Kind.Gate && v.used[o.slot] !== 0) continue;
         const t = st.build(items.from[i]), u = st.dissolve(items.to[i]);
         if (t <= 0 || u >= 1) continue;

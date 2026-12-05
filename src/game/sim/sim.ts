@@ -1,9 +1,9 @@
 import {
   BUCKET, BUFFER_BEATS, CELLS_PER_BEAT, COYOTE_BEATS, DT, Ev, Gate, GRAVITY, HALF, HAZARD_HALF, INNER, JUMP_V,
-  KILL_HIGH, KILL_LOW, Kind, MAX_FALL, MINI_GRAVITY, MINI_HALF, MINI_HAZARD_HALF, MINI_INNER, MINI_JUMP_V, Mode,
-  Orb, ORB_FLIP_V, Pad, PAD_FLIP_V, PAD_V, SHIP_DOWN, SHIP_MAX, SHIP_UP, SNAP, SYNC_WINDOW, WAVE_HALF, WAVE_INNER,
+  KILL_HIGH, KILL_LOW, Kind, LIFT_MAX, MAX_FALL, MINI_GRAVITY, MINI_HALF, MINI_HAZARD_HALF, MINI_INNER, MINI_JUMP_V, Mode,
+  Orb, ORB_FLIP_V, Pad, PAD_FLIP_V, PAD_V, React, SHIP_DOWN, SHIP_MAX, SHIP_UP, SNAP, SYNC_WINDOW, WAVE_HALF, WAVE_INNER, Zone,
 } from './constants.ts';
-import { wobble, type Level, type Obj } from './level.ts';
+import { placeOf, wobble, type Level, type Obj, type Place } from './level.ts';
 
 export interface SimEvent {
   type: number;
@@ -32,7 +32,13 @@ export interface Snapshot {
   shards: number;
   used: Uint8Array;
   jumps: number; actions: number; synced: number; streak: number; bestStreak: number; orbs: number; pads: number;
+  /** Dynamics: the step each channel fired at (-1: not yet), how many timed channels have fired, and for each body the platform it stands on, the zone it is in and whether it is against a surface. */
+  fired: Int32Array; chanIdx: number;
+  ride: number; tride: number; zone: number; tzone: number; touch: boolean; ttouch: boolean;
 }
+
+/** How near a body's underside must be to a surface to count as resting on it, in cells. */
+const REST = 1e-9;
 
 /**
  * Deterministic fixed-step player simulation. Contains no rendering, audio or
@@ -89,6 +95,26 @@ export class Sim {
   orbs = 0;
   pads = 0;
 
+  // ── Dynamics (3.0). All of it is part of the snapshot. ──
+  /** The step at which each channel fired, or -1. */
+  readonly fired: Int32Array;
+  /** How many of the channels that fire by the beat have fired. */
+  chanIdx = 0;
+  /** The dynamic solid each body stands on, or -1: a platform carries what stands on it. */
+  ride = -1; tride = -1;
+  /** The zone each body is in, or -1. */
+  zone = -1; tzone = -1;
+  /** Whether each body was against a surface at the last step. */
+  touch = false; ttouch = false;
+  /** Channels that have fired and whose members are still at work. Rebuilt from `fired` when a snapshot is loaded. */
+  private readonly live: Int32Array;
+  private liveN = 0;
+  /** First zone that is not yet wholly behind the player. */
+  private zoneLo = 0;
+  /** How much every launch is scaled by where the body is (a gravity zone). Set afresh at every step. */
+  private launch = 1;
+  private readonly place: Place = { dx: 0, dy: 0, there: true, t: 0 };
+
   /** Verifier knobs. */
   hazardPad = 0;
   solidPad = 0;
@@ -104,6 +130,8 @@ export class Sim {
     this.bufferTicks = Math.round(BUFFER_BEATS / this.dB);
     this.seen = new Int32Array(level.objs.length);
     this.used = new Uint8Array(level.slots);
+    this.fired = new Int32Array(level.channels.length);
+    this.live = new Int32Array(level.channels.length);
     this.reset();
   }
 
@@ -138,6 +166,13 @@ export class Sim {
     this.shards = 0;
     this.used.fill(0);
     this.jumps = this.actions = this.synced = this.streak = this.bestStreak = this.orbs = this.pads = 0;
+    this.fired.fill(-1);
+    this.chanIdx = 0;
+    this.liveN = 0;
+    this.zoneLo = 0;
+    this.ride = this.tride = -1;
+    this.zone = this.tzone = -1;
+    this.touch = this.ttouch = false;
     this.events.length = 0;
   }
 
@@ -151,6 +186,8 @@ export class Sim {
       shards: this.shards, used: this.used.slice(),
       jumps: this.jumps, actions: this.actions, synced: this.synced, streak: this.streak,
       bestStreak: this.bestStreak, orbs: this.orbs, pads: this.pads,
+      fired: this.fired.slice(), chanIdx: this.chanIdx,
+      ride: this.ride, tride: this.tride, zone: this.zone, tzone: this.tzone, touch: this.touch, ttouch: this.ttouch,
     };
   }
 
@@ -166,6 +203,15 @@ export class Sim {
     this.shards = s.shards; this.used.set(s.used);
     this.jumps = s.jumps; this.actions = s.actions; this.synced = s.synced; this.streak = s.streak;
     this.bestStreak = s.bestStreak; this.orbs = s.orbs; this.pads = s.pads;
+    this.fired.set(s.fired); this.chanIdx = s.chanIdx;
+    this.ride = s.ride; this.tride = s.tride; this.zone = s.zone; this.tzone = s.tzone; this.touch = s.touch; this.ttouch = s.ttouch;
+    // Which channels are still at work follows from when they fired.
+    this.liveN = 0;
+    this.zoneLo = 0;
+    const ch = this.level.channels;
+    for (let c = 0; c < ch.length; c++) {
+      if (this.fired[c] >= 0 && (this.tick - this.fired[c] - 2) * this.dB <= ch[c].span) this.live[this.liveN++] = c;
+    }
     this.dead = false; this.won = false;
     this.events.length = 0;
   }
@@ -234,6 +280,7 @@ export class Sim {
     while (this.gateIdx < gates.length && gates[this.gateIdx].x <= nx) this.applyGate(gates[this.gateIdx++]);
 
     this.x = nx;
+    if (L.dynamic) this.channels(beat);
     const fresh = this.fresh;
     const buffer = this.buffer;
     this.move(beat, speed);
@@ -268,14 +315,95 @@ export class Sim {
     }
   }
 
+  /** Fires a channel, once. `source` is the object that caused it, or -1 for the beat. */
+  private fire(c: number, source: number): void {
+    if (this.fired[c] >= 0) return;
+    this.fired[c] = this.tick;
+    this.live[this.liveN++] = c;
+    this.push(Ev.Channel, c, source);
+  }
+
+  /** The beat at which the channel `o` answers fired, or -1. */
+  private firedBeat(o: Obj): number {
+    if (o.chan < 0) return -1;
+    const t = this.fired[o.chan];
+    return t < 0 ? -1 : t * this.dB;
+  }
+
+  /** Fires the channels whose beat has come, and reports the pieces that break up at this step. */
+  private channels(beat: number): void {
+    const L = this.level;
+    const ch = L.channels;
+    const timed = L.timed;
+    while (this.chanIdx < timed.length && ch[timed[this.chanIdx]].beat <= beat) this.fire(timed[this.chanIdx++], -1);
+    const before = (this.tick - 1) * this.dB;
+    for (let i = 0; i < this.liveN;) {
+      const c = this.live[i];
+      const at = this.fired[c] * this.dB;
+      const members = ch[c].members;
+      for (let k = 0; k < members.length; k++) {
+        const o = L.objs[members[k]];
+        if ((o.react & React.Vanish) === 0) continue;
+        // The same sum `placeOf` makes: the piece is there at one step and gone at the next.
+        const now = beat - at - o.after, was = before - at - o.after;
+        if (now >= 0 && (o.over <= 0 || now >= o.over) && !(was >= 0 && (o.over <= 0 || was >= o.over))) this.push(Ev.Break, o.id);
+      }
+      if (beat - at > ch[c].span + 2 * this.dB) this.live[i] = this.live[--this.liveN]; else i++;
+    }
+  }
+
+  /** The zone the body is in, or -1. Zones are held in the order of their left edges and the player only goes right. */
+  private zoneAt(): number {
+    const zones = this.level.zones;
+    const x = this.x, y = this.y;
+    while (this.zoneLo < zones.length && zones[this.zoneLo].x1 <= x) this.zoneLo++;
+    for (let i = this.zoneLo; i < zones.length; i++) {
+      const z = zones[i];
+      if (z.x0 > x) break;
+      if (x < z.x1 && y >= z.y0 && y < z.y1) return z.id;
+    }
+    return -1;
+  }
+
   /** Advances one body by a tick: input, motion, collisions, landing and rotation. */
   private move(beat: number, speed: number): void {
     const dB = this.dB;
     const g = this.grav;
+    const L = this.level;
     let acc = 0;
+    // Where the body is decides how it moves. A gravity zone stretches time for everything vertical: speeds by
+    // `launch`, accelerations by its square, so every path keeps its shape and takes longer or shorter. A lift
+    // zone pushes.
+    let weight = 1, launch = 1, push = 0;
+    if (L.zones.length > 0) {
+      const z = this.zoneAt();
+      if (z >= 0) {
+        const o = L.objs[z];
+        if (o.sub === Zone.Gravity) { launch = 1 / o.v; weight = launch * launch; } else push = o.v;
+      }
+      if (z !== this.zone) {
+        // The speed the body brings with it is stretched like the rest, or a jump into a light zone would fly off.
+        const from = this.zone >= 0 && L.objs[this.zone].sub === Zone.Gravity ? 1 / L.objs[this.zone].v : 1;
+        if (from !== launch) this.vy *= launch / from;
+        this.zone = z;
+        this.push(Ev.Zone, z >= 0 ? L.objs[z].sub : -1, z);
+      }
+    }
+    this.launch = launch;
+    // A platform carries what stands on it: the body moves by as much as the platform did since the last step.
+    if (this.ride >= 0) {
+      const o = L.objs[this.ride];
+      const P = this.place;
+      const at = this.firedBeat(o);
+      placeOf(o, (this.tick - 1) * dB, at, P);
+      const was = P.dy, wasThere = P.there;
+      placeOf(o, beat, at, P);
+      if (wasThere && P.there) this.y += P.dy - was;
+      this.ride = -1;
+    }
     if (this.mode === Mode.Cube) {
       if ((this.held || this.buffer > 0) && (this.grounded || this.coyote > 0)) {
-        this.vy = (this.mini ? MINI_JUMP_V : JUMP_V) * g;
+        this.vy = (this.mini ? MINI_JUMP_V : JUMP_V) * launch * g;
         this.grounded = false;
         this.coyote = 0;
         this.fresh = false;
@@ -283,20 +411,23 @@ export class Sim {
         if (this.actionTick !== this.tick) this.jumps++;
         this.push(Ev.Jump, this.action());
       }
-      acc = -(this.mini ? MINI_GRAVITY : GRAVITY) * g;
+      acc = -(this.mini ? MINI_GRAVITY : GRAVITY) * g * weight + push;
     } else if (this.mode === Mode.Ship) {
-      acc = (this.held ? SHIP_UP : -SHIP_DOWN) * g;
+      acc = (this.held ? SHIP_UP : -SHIP_DOWN) * g * weight + push;
     } else {
-      this.vy = (this.held ? 1 : -1) * g * CELLS_PER_BEAT * speed;
+      this.vy = (this.held ? 1 : -1) * g * CELLS_PER_BEAT * speed * launch;
     }
 
     const wasGrounded = this.grounded;
     this.y += this.vy * dB + 0.5 * acc * dB * dB;
     this.vy += acc * dB;
     if (this.mode === Mode.Cube) {
-      if (this.vy * g < -MAX_FALL) this.vy = -MAX_FALL * g;
+      if (this.vy * g < -MAX_FALL * launch) this.vy = -MAX_FALL * launch * g;
+      // A push has no end to it: it is held to a speed a player can still follow.
+      if (push !== 0) { if (this.vy > LIFT_MAX) this.vy = LIFT_MAX; else if (this.vy < -LIFT_MAX) this.vy = -LIFT_MAX; }
     } else if (this.mode === Mode.Ship) {
-      if (this.vy > SHIP_MAX) this.vy = SHIP_MAX; else if (this.vy < -SHIP_MAX) this.vy = -SHIP_MAX;
+      const top = SHIP_MAX * launch;
+      if (this.vy > top) this.vy = top; else if (this.vy < -top) this.vy = -top;
     }
     this.grounded = false;
 
@@ -332,6 +463,12 @@ export class Sim {
     if (this.y < KILL_LOW || this.y > KILL_HIGH) this.die();
   }
 
+  /** A body rests on a dynamic solid: the solid carries it from now on, and fires its channel if it has one. */
+  private stoodOn(o: Obj, standing: boolean): void {
+    if (standing) this.ride = o.id;
+    if (o.fire >= 0) this.fire(o.fire, o.id);
+  }
+
   /** Exchanges the player and the twin, so the same code moves either. */
   private swapBodies(): void {
     let n = this.y; this.y = this.ty; this.ty = n;
@@ -342,7 +479,10 @@ export class Sim {
     n = this.air; this.air = this.tair; this.tair = n;
     n = this.py; this.py = this.tpy; this.tpy = n;
     n = this.prot; this.prot = this.tprot; this.tprot = n;
-    const b = this.grounded; this.grounded = this.tgrounded; this.tgrounded = b;
+    n = this.ride; this.ride = this.tride; this.tride = n;
+    n = this.zone; this.zone = this.tzone; this.tzone = n;
+    let b = this.touch; this.touch = this.ttouch; this.ttouch = b;
+    b = this.grounded; this.grounded = this.tgrounded; this.tgrounded = b;
   }
 
   private applyGate(o: Obj): void {
@@ -372,6 +512,8 @@ export class Sim {
           this.tgrounded = this.grounded;
           this.tcoyote = this.coyote;
           this.tair = this.air;
+          // The twin stands on nothing the player stands on and is in no zone until it finds itself in one.
+          this.tride = -1; this.tzone = -1; this.ttouch = false;
         }
         break;
       case Gate.Solo:
@@ -424,8 +566,10 @@ export class Sim {
     const half = wave ? (mini ? WAVE_HALF * 0.6 : WAVE_HALF) : mini ? MINI_HALF : HALF;
     const inner = (wave ? (mini ? WAVE_INNER * 0.6 : WAVE_INNER) : mini ? MINI_INNER : INNER) + this.solidPad;
     const hz = (wave ? (mini ? WAVE_HALF * 0.48 : WAVE_HALF * 0.8) : mini ? MINI_HAZARD_HALF : HAZARD_HALF) + this.hazardPad;
-    // Mini jumps are shorter, and everything that launches the body scales with them.
-    const lift = mini ? MINI_JUMP_V / JUMP_V : 1;
+    // Mini jumps are shorter, and everything that launches the body scales with them and with the zone it is in.
+    const lift = (mini ? MINI_JUMP_V / JUMP_V : 1) * this.launch;
+    const P = this.place;
+    let struck = -1, above = 0;
     const x = this.x;
     const nb = L.buckets.length;
     let b0 = Math.floor((x - 1.6) / BUCKET) - L.bucketOrigin;
@@ -445,24 +589,47 @@ export class Sim {
         if (o.kind !== Kind.Solid || seen[o.id] === stamp) continue;
         seen[o.id] = stamp;
         const y = this.y;
-        if (x + half <= o.x0 || x - half >= o.x1 || y + half <= o.y0 || y - half >= o.y1) continue;
-        if (this.vy <= 0 && this.py - half >= o.y1 - SNAP && (this.grav > 0 || slideBoth)) {
-          this.y = o.y1 + half;
+        let ox0 = o.x0, oy0 = o.y0, ox1 = o.x1, oy1 = o.y1;
+        if (o.dyn) {
+          // It is where its travel and its channel put it at this step, if it is there at all.
+          placeOf(o, beat, this.firedBeat(o), P);
+          if (!P.there) continue;
+          ox0 = o.cx0 + P.dx; ox1 = o.cx1 + P.dx; oy0 = o.cy0 + P.dy; oy1 = o.cy1 + P.dy;
+          // A body that another surface at the same height has already caught rests on this one as well: which of
+          // two level surfaces is looked at first must not decide whether a platform was touched.
+          if (this.vy === 0 && x + half > ox0 && x - half < ox1) {
+            if (this.grav > 0 ? Math.abs(y - half - oy1) < REST : Math.abs(y + half - oy0) < REST) { this.stoodOn(o, true); continue; }
+          }
+        }
+        if (x + half <= ox0 || x - half >= ox1 || y + half <= oy0 || y - half >= oy1) continue;
+        if (this.vy <= 0 && this.py - half >= oy1 - SNAP && (this.grav > 0 || slideBoth)) {
+          if (struck < 0) struck = -this.vy;
+          this.y = oy1 + half;
           this.vy = 0;
           if (this.grav > 0) this.grounded = true;
+          if (o.dyn) this.stoodOn(o, this.grav > 0);
           continue;
         }
-        if (this.vy >= 0 && this.py + half <= o.y0 + SNAP && (this.grav < 0 || slideBoth)) {
-          this.y = o.y0 - half;
+        if (this.vy >= 0 && this.py + half <= oy0 + SNAP && (this.grav < 0 || slideBoth)) {
+          if (struck < 0) { struck = this.vy; above = 1; }
+          this.y = oy0 - half;
           this.vy = 0;
           if (this.grav < 0) this.grounded = true;
+          if (o.dyn) this.stoodOn(o, this.grav < 0);
           continue;
         }
-        if (x + inner > o.x0 && x - inner < o.x1 && y + inner > o.y0 && y - inner < o.y1) {
+        if (x + inner > ox0 && x - inner < ox1 && y + inner > oy0 && y - inner < oy1) {
           this.die();
           return;
         }
       }
+    }
+    // A flying body that has just come against a surface: felt once, when it strikes.
+    if (struck >= 0) {
+      if (!this.touch && slideBoth) this.push(Ev.Bump, Math.round(struck * 10), above);
+      this.touch = true;
+    } else {
+      this.touch = false;
     }
 
     // Pass 2 – hazards and interactive objects.
@@ -471,11 +638,19 @@ export class Sim {
       const list = L.buckets[b];
       for (let i = 0; i < list.length; i++) {
         const o = objs[list[i]];
-        if (o.kind === Kind.Solid || o.kind === Kind.Gate || seen[o.id] === stamp) continue;
+        if (o.kind === Kind.Solid || o.kind === Kind.Gate || o.kind === Kind.Zone || seen[o.id] === stamp) continue;
         seen[o.id] = stamp;
         switch (o.kind) {
           case Kind.Spike:
+            if (o.dyn) {
+              placeOf(o, beat, this.firedBeat(o), P);
+              if (P.there && x + hz > o.cx0 + P.dx && x - hz < o.cx1 + P.dx && y + hz > o.cy0 + P.dy && y - hz < o.cy1 + P.dy) { this.die(); return; }
+              break;
+            }
             if (x + hz > o.x0 && x - hz < o.x1 && y + hz > o.y0 && y - hz < o.y1) { this.die(); return; }
+            break;
+          case Kind.Trigger:
+            if (this.fired[o.fire] < 0 && x + half > o.x0 && x - half < o.x1 && y + half > o.y0 && y - half < o.y1) this.fire(o.fire, o.id);
             break;
           case Kind.Saw: {
             let cx = o.x, cy = o.y;

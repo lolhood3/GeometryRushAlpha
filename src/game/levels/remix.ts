@@ -1,6 +1,6 @@
 import type { Song } from '../../engine/audio/music.ts';
 import { CELLS_PER_BEAT, Gate, Kind, Style } from '../sim/constants.ts';
-import { compileLevel, makeObj, xAtBeat, type Level, type LevelMeta, type Obj, type SpeedSeg, type Trigger } from '../sim/level.ts';
+import { beatAtX, compileLevel, makeObj, xAtBeat, type Level, type LevelMeta, type Obj, type SpeedSeg, type Trigger } from '../sim/level.ts';
 import { Sim } from '../sim/sim.ts';
 
 /**
@@ -124,13 +124,16 @@ export function remixLevel(source: Level, parts: Part[], entries: Entry[], order
   const shift = (i: number): number => newX[i] - srcX[i];
 
   const objs: Obj[] = [];
-  const moved = (o: Obj, dx: number): Obj => ({ ...o, x: o.x + dx, x0: o.x0 + dx, x1: o.x1 + dx });
+  /** The part each channel lives in: a channel fired by the beat lives where that beat is. */
+  const channelPart = source.channels.map((c) => (c.beat >= 0 ? partOfBeat(c.beat) : -1));
+  const moved = (o: Obj, dx: number): Obj => ({ ...o, x: o.x + dx, x0: o.x0 + dx, x1: o.x1 + dx, cx0: o.cx0 + dx, cx1: o.cx1 + dx });
 
   for (const o of source.objs) {
     if (o.kind === Kind.Solid && o.style === Style.Ground) continue; // laid again from the pits
     if (o.kind === Kind.Gate && o.sub === Gate.Speed) continue; // follows from the new speed map
-    if (o.kind === Kind.Solid) {
+    if (o.kind === Kind.Solid && !o.dyn) {
       // A solid that runs across a join is cut there, and each piece goes with its part.
+      // (One that moves is not cut: it goes whole, with the part its middle is in.)
       const first = partOfX(o.x0);
       const last = partOfX(o.x1 - EPS);
       for (let i = first; i <= last; i++) {
@@ -146,8 +149,16 @@ export function remixLevel(source: Level, parts: Part[], entries: Entry[], order
     }
     const i = partOfX(o.x);
     const m = moved(o, shift(i));
-    // A moving saw keeps time with the music: its swing is put back in step with its new place in the song.
-    if (o.kind === Kind.Saw && (o.mx !== 0 || o.my !== 0)) m.phase = o.phase + (startBeat[i] - parts[i].beat) / o.period;
+    // What moves keeps time with its part: a part that now starts `late` beats later finds everything in it where it
+    // was, `late` beats on. (2.6 added here instead of taking away, which is the same thing only while every part is
+    // a whole number of half swings long. That held for its saws; it does not hold for a platform.)
+    if (o.mx !== 0 || o.my !== 0) m.phase = o.phase - (startBeat[i] - parts[i].beat) / o.period;
+    if (o.chan >= 0 || o.fire >= 0) {
+      // Everything on one channel has to stay together, or what fires it could come after what answers it.
+      const c = o.chan >= 0 ? o.chan : o.fire;
+      if (channelPart[c] < 0) channelPart[c] = i;
+      else if (channelPart[c] !== i) throw new Error(`${source.meta.id}: the channel of the piece at beat ${beatAtX(source, o.x).toFixed(1)} reaches across the join at beat ${parts[Math.max(i, channelPart[c])].beat}; a part can only be moved with everything its channels touch`);
+    }
     objs.push(m);
   }
 
@@ -210,7 +221,9 @@ export function remixLevel(source: Level, parts: Part[], entries: Entry[], order
     if (!own('zoom')) triggers.push({ kind: 'zoom', beat: startBeat[i], x: newX[i], zoom });
   }
 
-  return compileLevel({ meta, objs, pits, segs, triggers, endBeat: source.endBeat });
+  // A channel fired by the beat fires at the same moment of its part, wherever the part now is.
+  const channels = source.channels.map((c, k) => ({ beat: c.beat < 0 ? -1 : startBeat[channelPart[k]] + c.beat - parts[channelPart[k]].beat }));
+  return compileLevel({ meta, objs, pits, segs, triggers, endBeat: source.endBeat, channels });
 }
 
 /** The song with its sections in the remix order. */
