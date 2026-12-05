@@ -11,8 +11,8 @@ export const Shape = { Box: 0, Circle: 1, Tri: 2, Saw: 3, Blob: 4, Fade: 5, Bloc
  * frame's lights, with a bevel round its rim that gives it relief. `Shape.Floor` is always lit.
  */
 export const Lit = 16;
-/** Lit instances one batch holds. */
-const MAX_LIT = 512;
+/** Changes of material one batch holds before it has to be drawn. */
+const MAX_RUNS = 64;
 
 const STRIDE = 48;
 const MAX_INSTANCES = 4096;
@@ -81,9 +81,10 @@ function link(gl: WebGL2RenderingContext, vs: string, fs: string): WebGLProgram 
 /**
  * Minimal WebGL2 renderer built for this game's look: every primitive is an
  * instanced quad whose fragment shader evaluates a signed-distance shape with
- * fill, inner stroke and additive glow. One buffer upload and one draw call
- * cover an entire frame of gameplay; trails use a small ribbon program and the
- * sky is a single full-screen procedural pass.
+ * fill, inner stroke and additive glow. Shapes are drawn in the order they are
+ * queued: a batch is one buffer upload and one draw call for every run of one
+ * material (emissive or lit). Trails use a small ribbon program and the sky is
+ * a single full-screen procedural pass.
  */
 export class Renderer {
   readonly canvas: HTMLCanvasElement;
@@ -103,10 +104,23 @@ export class Renderer {
   pulse = 0;
   /** Lit instances in the last frame. */
   lastLit = 0;
+  /** Draw calls the shapes of the last frame took: one for every run of one material. */
+  lastRuns = 0;
+  /**
+   * Lights that were added in the last frame after something lit had already been drawn, and so did not light it.
+   * Always 0 when the frame is put together properly: every light is added before the first shape.
+   */
+  lateLights = 0;
   private frameLit = 0;
-  private litCount = 0;
-  private readonly litF32 = new Float32Array(MAX_LIT * 12);
-  private readonly litU32 = new Uint32Array(this.litF32.buffer);
+  private frameRuns = 0;
+  private frameLate = 0;
+  private litDrawn = false;
+  /** Where each run of one material starts in the batch, and whether it is lit. */
+  private readonly runStart = new Int32Array(MAX_RUNS + 1);
+  private readonly runLit = new Uint8Array(MAX_RUNS);
+  private runCount = 0;
+  /** The instance the vertex array's instance attributes are pointed at. */
+  private pointed = 0;
   private litProg!: WebGLProgram;
   /** Lights in this frame. */
   lightCount = 0;
@@ -240,6 +254,7 @@ export class Renderer {
     attr(5, 2, gl.FLOAT, false, 32);
     attr(6, 4, gl.UNSIGNED_BYTE, true, 40);
     attr(7, 4, gl.UNSIGNED_BYTE, true, 44);
+    this.pointed = 0;
 
     this.ribbonVao = gl.createVertexArray()!;
     gl.bindVertexArray(this.ribbonVao);
@@ -278,25 +293,29 @@ export class Renderer {
     const gl = this.gl;
     gl.viewport(0, 0, this.width, this.height);
     this.count = 0;
-    this.litCount = 0;
+    this.runCount = 0;
     this.frameInstances = 0;
     this.frameLit = 0;
+    this.frameRuns = 0;
+    this.frameLate = 0;
+    this.litDrawn = false;
     this.lightCount = 0;
   }
 
   /**
    * Adds a light to the frame. It reaches `radius` world units and stands `height` above the plane the game is
    * played in; `intensity` scales its colour. A frame holds `MAX_LIGHTS`: when it is full, the light of the lowest
-   * `priority` gives way. Lights apply to everything drawn after them, so add them before the first shape.
+   * `priority` gives way. The lights are the frame's: add all of them before the first shape, so that everything lit
+   * is lit by all of them. One added after something lit has been drawn is counted in `lateLights`.
    */
   light(x: number, y: number, radius: number, height: number, c: RGB, intensity: number, priority = 0): void {
     if (!this.lighting || intensity <= 0.003) return;
+    if (this.litDrawn) this.frameLate++;
     let i = this.lightCount;
     if (i === MAX_LIGHTS) {
       i = 0;
       for (let k = 1; k < MAX_LIGHTS; k++) if (this.lightRank[k] < this.lightRank[i]) i = k;
       if (this.lightRank[i] >= priority) return;
-      // The batch drawn so far was lit by the light that is leaving.
     } else {
       this.lightCount++;
     }
@@ -349,25 +368,25 @@ export class Renderer {
     shape: number, x: number, y: number, hw: number, hh: number, rot: number,
     fill: number, line: number, stroke = 0, glowR = 0, glowS = 0, p1 = 0,
   ): void {
+    let lit = 0;
     if (shape >= Shape.Floor) {
       // Lit material. With nothing to light it by it is an ordinary box or block, drawn by the ordinary shader.
       const floor = shape === Shape.Floor;
       if (floor ? this.floorGrid || this.lighting : this.lighting) {
-        if (this.litCount === MAX_LIT) this.flush();
-        const i = this.litCount * 12;
-        const f = this.litF32;
-        f[i] = x; f[i + 1] = y; f[i + 2] = hw; f[i + 3] = hh;
-        f[i + 4] = rot; f[i + 5] = shape; f[i + 6] = p1; f[i + 7] = stroke;
-        f[i + 8] = glowR; f[i + 9] = glowS;
-        this.litU32[i + 10] = fill;
-        this.litU32[i + 11] = line;
-        this.litCount++;
-        return;
+        lit = 1;
+      } else {
+        shape = floor ? Shape.Box : shape - Lit;
+        if (floor) line = 0;
       }
-      shape = floor ? Shape.Box : shape - Lit;
-      if (floor) line = 0;
     }
     if (this.count === MAX_INSTANCES) this.flush();
+    // Shapes are drawn in the order they are queued. A run of one material is one draw call.
+    const runs = this.runCount;
+    if (runs === 0 || this.runLit[runs - 1] !== lit) {
+      if (runs === MAX_RUNS) { this.flush(); this.runCount = 0; }
+      this.runStart[this.runCount] = this.count;
+      this.runLit[this.runCount++] = lit;
+    }
     const i = this.count * 12;
     const f = this.f32;
     f[i] = x; f[i + 1] = y; f[i + 2] = hw; f[i + 3] = hh;
@@ -378,51 +397,72 @@ export class Renderer {
     this.count++;
   }
 
-  /**
-   * Ends a layer: what comes after is drawn over everything queued so far, lit or not. It costs draw calls only
-   * when lit shapes are waiting; with nothing lit the one batch is already in order.
-   */
-  layer(): void {
-    if (this.litCount > 0) this.flush();
+  /** Points the instance attributes at instance `first` of the buffer: WebGL 2 cannot start a draw part-way in. */
+  private point(first: number): void {
+    if (this.pointed === first) return;
+    this.pointed = first;
+    const gl = this.gl;
+    const at = first * STRIDE;
+    gl.vertexAttribPointer(1, 2, gl.FLOAT, false, STRIDE, at);
+    gl.vertexAttribPointer(2, 2, gl.FLOAT, false, STRIDE, at + 8);
+    gl.vertexAttribPointer(3, 2, gl.FLOAT, false, STRIDE, at + 16);
+    gl.vertexAttribPointer(4, 2, gl.FLOAT, false, STRIDE, at + 24);
+    gl.vertexAttribPointer(5, 2, gl.FLOAT, false, STRIDE, at + 32);
+    gl.vertexAttribPointer(6, 4, gl.UNSIGNED_BYTE, true, STRIDE, at + 40);
+    gl.vertexAttribPointer(7, 4, gl.UNSIGNED_BYTE, true, STRIDE, at + 44);
   }
 
   /**
-   * Draws what has been queued: the lit shapes first, then the rest over them. Call it between two groups of
-   * shapes when a lit shape of the second must cover an unlit one of the first.
+   * Draws what has been queued, in the order it was queued: one upload, then one draw call for every run of one
+   * material. Lit shapes go through the lit program, the rest through the ordinary one.
    */
   flush(): void {
-    if (this.count === 0 && this.litCount === 0) return;
+    const count = this.count;
+    if (count === 0) return;
     const gl = this.gl;
+    const u = this.u;
     gl.bindVertexArray(this.shapeVao);
     gl.bindBuffer(gl.ARRAY_BUFFER, this.instanceBuf);
+    gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.f32, 0, count * 12);
     const sx = (2 * this.camScale) / this.width, sy = (2 * this.camScale) / this.height;
-    if (this.litCount > 0) {
-      const u = this.u;
-      gl.useProgram(this.litProg);
-      gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.litF32, 0, this.litCount * 12);
-      gl.uniform4f(u.l_cam, this.camX, this.camY, sx, sy);
-      gl.uniform1f(u.l_px, 1 / this.camScale);
-      const lights = this.lighting ? this.lightCount : 0;
-      gl.uniform1i(u.l_nl, lights);
-      if (lights > 0) {
-        gl.uniform4fv(u.l_light, this.lightPos);
-        gl.uniform3fv(u.l_lcol, this.lightCol);
+    const runs = this.runCount;
+    this.runStart[runs] = count;
+    let plainSet = false, litSet = false;
+    for (let k = 0; k < runs; k++) {
+      const first = this.runStart[k];
+      const n = this.runStart[k + 1] - first;
+      if (this.runLit[k] !== 0) {
+        gl.useProgram(this.litProg);
+        if (!litSet) {
+          litSet = true;
+          gl.uniform4f(u.l_cam, this.camX, this.camY, sx, sy);
+          gl.uniform1f(u.l_px, 1 / this.camScale);
+          const lights = this.lighting ? this.lightCount : 0;
+          gl.uniform1i(u.l_nl, lights);
+          if (lights > 0) {
+            gl.uniform4fv(u.l_light, this.lightPos);
+            gl.uniform3fv(u.l_lcol, this.lightCol);
+          }
+          gl.uniform2f(u.l_env, this.floorGrid ? 1 : 0, this.pulse);
+          this.litDrawn = true;
+        }
+        this.frameLit += n;
+      } else {
+        gl.useProgram(this.shapeProg);
+        if (!plainSet) {
+          plainSet = true;
+          gl.uniform4f(u.s_cam, this.camX, this.camY, sx, sy);
+          gl.uniform1f(u.s_px, 1 / this.camScale);
+        }
       }
-      gl.uniform2f(u.l_env, this.floorGrid ? 1 : 0, this.pulse);
-      gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, this.litCount);
-      this.frameInstances += this.litCount;
-      this.frameLit += this.litCount;
-      this.litCount = 0;
+      this.point(first);
+      gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, n);
     }
-    if (this.count > 0) {
-      gl.useProgram(this.shapeProg);
-      gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.f32, 0, this.count * 12);
-      gl.uniform4f(this.u.s_cam, this.camX, this.camY, sx, sy);
-      gl.uniform1f(this.u.s_px, 1 / this.camScale);
-      gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, this.count);
-      this.frameInstances += this.count;
-      this.count = 0;
-    }
+    this.point(0);
+    this.frameInstances += count;
+    this.frameRuns += runs;
+    this.count = 0;
+    this.runCount = 0;
   }
 
   /**
@@ -450,5 +490,7 @@ export class Renderer {
     this.flush();
     this.lastInstances = this.frameInstances;
     this.lastLit = this.frameLit;
+    this.lastRuns = this.frameRuns;
+    this.lateLights = this.frameLate;
   }
 }

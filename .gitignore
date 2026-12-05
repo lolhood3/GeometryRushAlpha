@@ -6,3 +6,4 @@ coverage/
 .env*
 !.env.example
 visual-report/
+regress-report/

@@ -56,6 +56,9 @@ export interface WorldView {
 }
 
 const tmp = { x: 0, y: 0 };
+/** The parts the solids are drawn in. */
+const FLOOR = 0, FLOOR_LINE = 1, BLOCKS = 2;
+const MAX_STREAKS = 48;
 
 /** How far above its place a piece starts, in cells; up to twice this. */
 const DROP = 3.2;
@@ -120,6 +123,12 @@ export class WorldRenderer {
   private seen = new Int32Array(0);
   private stamp = 0;
   private level: Level | null = null;
+  /** Which part of the solids is being drawn (see `structure`). */
+  private part = 0;
+  /** The streaks of light of this frame: x, y, half width, half length each, and their colours. */
+  private readonly streakData = new Float32Array(MAX_STREAKS * 5);
+  private readonly streakFill = new Uint32Array(MAX_STREAKS);
+  private streaks = 0;
   /** Where each gate is drawn, by object id: gates that act at the same place stand side by side (see gates.ts). */
   private gates: GateLayout = { x: new Float64Array(0), y: new Float64Array(0) };
 
@@ -167,13 +176,23 @@ export class WorldRenderer {
     let n = held.length;
     while (n > 0 && held[n - 1].state === ChunkState.Ready) n--;
 
+    // ── Lights ───────────────────────────────────────────────────────────
+    // Everything that shines says so before anything is drawn: the floor is drawn first and is lit by all of it.
+    if (r.lighting) this.shine(r, st, n, v);
+
     // ── Pass 1: ground and structure ─────────────────────────────────────
-    // The floor goes first, with its line and the shade under it, and is drawn before anything stands on it: within
-    // one batch the renderer draws lit shapes under unlit ones, and a block must cover the glow of the line it is on.
-    this.structure(r, st, n, v, true);
-    r.layer();
-    this.structure(r, st, n, v, false);
-    pen[PY] = 0; pen[PG] = 1;
+    // The renderer draws in the order given, and every change between lit and emissive shapes is a draw call.
+    // So each kind goes in one go: the floor, then its line and the shade under it, then what stands on it,
+    // then the light that pieces trail as they come down.
+    this.streaks = 0;
+    this.structure(r, st, n, v, FLOOR);
+    this.structure(r, st, n, v, FLOOR_LINE);
+    this.structure(r, st, n, v, BLOCKS);
+    for (let i = 0, f = this.streakData; i < this.streaks; i++) {
+      const k = i * 5;
+      r.shape(Shape.Fade, f[k], f[k + 1], f[k + 2], f[k + 3], Math.PI, this.streakFill[i], 0, 0, 0, 0, 1.4);
+    }
+    pen[PY] = 0; pen[PA] = 1; pen[PG] = 1; pen[PROT] = 0;
 
     // Beat ruler along the ground: the level's rhythm made visible.
     for (let ci = 0; ci < n; ci++) {
@@ -206,7 +225,7 @@ export class WorldRenderer {
           this.land(list, i, t, xb, o.x, o.y - o.h / 2, 0.44, p.hazard);
           put(r, Shape.Tri, o.x, o.y, 0.44, o.h / 2 - 0.03, (o.sub === 1 ? Math.PI : 0) + pen[PROT],
             hazardFill, hazard, 0.07, 0.3, 0.32 + pulse * 0.25, 0.03);
-          this.streak(r, t, o.x, o.y + o.h / 2, 0.3, p.hazard);
+          this.streak(t, o.x, o.y + o.h / 2, 0.3, p.hazard, r);
         } else {
           this.saw(r, o, v, hazardFill, hazard, p.hazard);
         }
@@ -250,10 +269,12 @@ export class WorldRenderer {
 
 
   /**
-   * The solids of the chunks in view: the floor when `ground` is set, everything else when it is not.
-   * A long solid is one piece between the two fronts, and tiles where it is being built or broken.
+   * The solids of the chunks in view, one part at a time: the floor's surface, the floor's line and shade, or
+   * everything that is not floor. Pieces that break up shed their fragments in the first part that draws them.
    */
-  private structure(r: Renderer, st: WorldStream, n: number, v: WorldView, ground: boolean): void {
+  private structure(r: Renderer, st: WorldStream, n: number, v: WorldView, part: number): void {
+    const ground = part !== BLOCKS;
+    this.part = part;
     // What is in place is drawn as it is: the pen may still stand as the last moving piece left it.
     pen[PY] = 0; pen[PA] = 1; pen[PG] = 1; pen[PROT] = 0;
     // A long solid is one piece between the two fronts, and tiles where it is being built or broken.
@@ -293,7 +314,7 @@ export class WorldRenderer {
         if (u > 0 && (tiles.marks[i] & BROKEN) === 0) { tiles.marks[i] |= BROKEN; this.shed(x0, x1, o.y - o.h / 2, o.y + o.h / 2, p.accent, 2); }
         this.pose(t, u, o.id * 131 + k);
         this.solid(r, o, x0, x1, pen[PROT]);
-        this.streak(r, t, (x0 + x1) / 2, o.y + o.h / 2, (x1 - x0) / 2, p.accent);
+        if (part !== FLOOR_LINE) this.streak(t, (x0 + x1) / 2, o.y + o.h / 2, (x1 - x0) / 2, p.accent);
       }
       const solids = c.solids;
       for (let i = 0; i < solids.n; i++) {
@@ -306,7 +327,7 @@ export class WorldRenderer {
         this.pose(t, u, o.id);
         this.land(solids, i, t, xb, o.x, o.y - o.h / 2, o.w / 2, p.accent);
         this.solid(r, o, o.x0, o.x1, pen[PROT]);
-        this.streak(r, t, o.x, o.y + o.h / 2, o.w / 2, p.accent);
+        if (part !== FLOOR_LINE) this.streak(t, o.x, o.y + o.h / 2, o.w / 2, p.accent);
       }
     }
   }
@@ -315,10 +336,13 @@ export class WorldRenderer {
   private solid(r: Renderer, o: Obj, x0: number, x1: number, rot: number): void {
     const x = (x0 + x1) / 2, hw = (x1 - x0) / 2, hh = o.h / 2;
     if (o.style === Style.Ground) {
-      // The floor: its far edge is the track line, and it comes towards the eye below that.
-      put(r, Shape.Floor, x, o.y, hw, hh, rot, this.groundFill, this.accent);
-      put(r, Shape.Fade, x, -1.3, hw, 1.3, rot, this.accentSoft, 0, 0, 0, 0, 1.6);
-      put(r, Shape.Box, x, -0.035, hw, 0.035, rot, this.accent, this.accent, 0, 0.55, 0.45 + this.view.pulse * 0.5);
+      if (this.part === FLOOR) {
+        // The floor: its far edge is the track line, and it comes towards the eye below that.
+        put(r, Shape.Floor, x, o.y, hw, hh, rot, this.groundFill, this.accent);
+      } else {
+        put(r, Shape.Fade, x, -1.3, hw, 1.3, rot, this.accentSoft, 0, 0, 0, 0, 1.6);
+        put(r, Shape.Box, x, -0.035, hw, 0.035, rot, this.accent, this.accent, 0, 0.55, 0.45 + this.view.pulse * 0.5);
+      }
     } else if (o.style === Style.Slab) {
       put(r, Shape.Box + Lit, x, o.y, hw, hh, rot, this.slabFill, this.accent, 0.07, 0.4, this.glow + 0.1, 0.12);
     } else {
@@ -336,7 +360,7 @@ export class WorldRenderer {
     if (t >= 1 && u <= 0) {
       return;
     }
-    this.stats.moving++;
+    if (this.part !== FLOOR_LINE) this.stats.moving++;
     if (this.detail === 0) {
       pen[PA] = t < 1 ? t : 1 - u;
       return;
@@ -354,15 +378,25 @@ export class WorldRenderer {
     }
   }
 
-  /** The light a piece trails as it comes down. Only at full detail. */
-  private streak(r: Renderer, t: number, x: number, top: number, hw: number, c: RGB): void {
+  /**
+   * The light a piece trails as it comes down. Only at full detail. Drawn at once when a renderer is given;
+   * otherwise kept until the solids are drawn, and drawn over them.
+   */
+  private streak(t: number, x: number, top: number, hw: number, c: RGB, now?: Renderer): void {
     if (t >= 1 || this.detail < 2) return;
     const q = 1 - t;
     const len = 0.5 + q * 1.8;
-    const a = pen[PA]; const g = pen[PG];
-    pen[PA] = 1; pen[PG] = 1;
-    put(r, Shape.Fade, x, top + len, hw * 0.8, len, Math.PI, pack(c, 0.2 * q * a), 0, 0, 0, 0, 1.4);
-    pen[PA] = a; pen[PG] = g;
+    const reach = hw * 0.8 + len + 0.1;
+    if (x + reach < pen[PL] || x - reach > pen[PR]) return;
+    if (now) {
+      now.shape(Shape.Fade, x, top + len + pen[PY], hw * 0.8, len, Math.PI, pack(c, 0.2 * q * pen[PA]), 0, 0, 0, 0, 1.4);
+      return;
+    }
+    if (this.streaks === MAX_STREAKS) return;
+    const k = this.streaks * 5;
+    const f = this.streakData;
+    f[k] = x; f[k + 1] = top + len + pen[PY]; f[k + 2] = hw * 0.8; f[k + 3] = len;
+    this.streakFill[this.streaks++] = pack(c, 0.2 * q * pen[PA]);
   }
 
   /** A piece that was seen coming down has reached its place: a few sparks at its foot, once. At full detail it also glows for a moment. */
@@ -405,6 +439,45 @@ export class WorldRenderer {
   }
 
   /**
+   * The lights of the track for this frame: saws, and pads, orbs, gates and shards that have not been used.
+   * A piece that is still coming down or is breaking up shines from where it is, as strongly as it shows.
+   */
+  private shine(r: Renderer, st: WorldStream, n: number, v: WorldView): void {
+    const held = st.loaded;
+    const objs = v.level.objs;
+    const moving = this.stats.moving;
+    for (let ci = 0; ci < n; ci++) {
+      const hz = held[ci].hazards;
+      for (let i = 0; i < hz.n; i++) {
+        const o = objs[hz.ids[i]];
+        if (o.kind !== Kind.Saw) continue;
+        const t = st.build(hz.from[i]), u = st.dissolve(hz.to[i]);
+        if (t <= 0 || u >= 1) continue;
+        this.pose(t, u, o.id);
+        sawCenter(o, v.beat, tmp);
+        this.glint(r, tmp.x, tmp.y, 1.6 + o.v * 1.4, v.palette.hazard, 0.5);
+      }
+      const items = held[ci].items;
+      for (let i = 0; i < items.n; i++) {
+        const o = objs[items.ids[i]];
+        if (o.kind !== Kind.Gate && v.used[o.slot] !== 0) continue;
+        const t = st.build(items.from[i]), u = st.dissolve(items.to[i]);
+        if (t <= 0 || u >= 1) continue;
+        this.pose(t, u, o.id);
+        switch (o.kind) {
+          case Kind.Pad: this.glint(r, o.x, o.y + (o.v === 1 ? -0.4 : 0.4), 2.6, padColor(o.sub), 0.55 + v.pulse * 0.25); break;
+          case Kind.Orb: this.glint(r, o.x, o.y, 3.2, orbColor(o.sub), 0.7 + v.pulse * 0.3); break;
+          case Kind.Gate: this.glint(r, this.gates.x[o.id], this.gates.y[o.id], 3.4, gateColor(o.sub, o.v), 0.6 + v.pulse * 0.3); break;
+          case Kind.Shard: this.glint(r, o.x, o.y + Math.sin(v.time * 2.4 + o.x) * 0.1, 3, WHITE, 0.6); break;
+        }
+      }
+    }
+    // Posing a piece counts it as moving; the passes that draw it count it.
+    this.stats.moving = moving;
+    pen[PY] = 0; pen[PA] = 1; pen[PG] = 1; pen[PROT] = 0;
+  }
+
+  /**
    * Something that shines lights what is round it. How much counts for a light when the frame is full is how
    * bright it is and how near the player: what the player is about to reach matters most.
    */
@@ -417,7 +490,6 @@ export class WorldRenderer {
 
   private saw(r: Renderer, o: Obj, v: WorldView, fill: number, line: number, hz: RGB): void {
     sawCenter(o, v.beat, tmp);
-    this.glint(r, tmp.x, tmp.y, 1.6 + o.v * 1.4, hz, 0.5);
     if (o.mx !== 0 || o.my !== 0) {
       const horizontal = Math.abs(o.mx) > Math.abs(o.my);
       put(r, Shape.Box, o.x, o.y, horizontal ? Math.abs(o.mx) : 0.025, horizontal ? 0.025 : Math.abs(o.my), 0,
@@ -436,7 +508,6 @@ export class WorldRenderer {
     const ceiling = o.v === 1;
     const c = pack(col, used ? 0.35 : 1);
     const dirY = ceiling ? -1 : 1;
-    if (!used) this.glint(r, o.x, o.y + dirY * 0.4, 2.6, col, 0.55 + v.pulse * 0.25);
     if (!used) {
       const beam = 0.7 + v.pulse * 0.35;
       put(r, Shape.Fade, o.x, o.y + dirY * (beam + 0.1), 0.36, beam, ceiling ? 0 : Math.PI, pack(col, 0.3), 0, 0, 0, 0, 1.3);
@@ -449,7 +520,6 @@ export class WorldRenderer {
     const used = v.used[o.slot] !== 0;
     const a = used ? 0.25 : 1;
     const s = used ? 0.7 : 1 + v.pulse * 0.12;
-    if (!used) this.glint(r, o.x, o.y, 3.2, col, 0.7 + v.pulse * 0.3);
     put(r, Shape.Circle, o.x, o.y, 0.62 * s, 0.62 * s, 0, 0, pack(col, 0.75 * a), 0.05, 0.3, 0.3 * a);
     put(r, Shape.Circle, o.x, o.y, 0.34 * s, 0.34 * s, 0, pack(col, a), pack(WHITE, a), 0.07, 0.6, 0.6 * a);
     if (o.sub === Orb.Gravity && !used) {
@@ -465,7 +535,6 @@ export class WorldRenderer {
     const col = gateColor(o.sub, o.v);
     const line = pack(col);
     const breathe = 0.5 + v.pulse * 0.4;
-    this.glint(r, gx, gy, 3.4, col, 0.6 + v.pulse * 0.3);
     put(r, Shape.Box, gx, gy, 0.6, 1.5, 0, pack(col, 0.07), line, 0.09, 0.9, breathe, 0.32);
     const ic = pack(col, 0.95);
     if (o.sub === Gate.Dual || o.sub === Gate.Solo) {
@@ -523,7 +592,6 @@ export class WorldRenderer {
   private shard(r: Renderer, o: Obj, v: WorldView): void {
     if (v.used[o.slot] !== 0) return;
     const bob = Math.sin(v.time * 2.4 + o.x) * 0.1;
-    this.glint(r, o.x, o.y + bob, 3, WHITE, 0.6);
     const s = 0.3 + v.pulse * 0.05;
     put(r, Shape.Blob, o.x, o.y + bob, 1.3, 1.3, 0, pack(WHITE, 0.3), 0);
     put(r, Shape.Box, o.x, o.y + bob, s, s, Math.PI / 4 + Math.sin(v.time * 1.7 + o.x) * 0.25,

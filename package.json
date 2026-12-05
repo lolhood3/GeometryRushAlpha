@@ -12,7 +12,8 @@
     "replays": "node scripts/build-replays.ts",
     "remixes": "node scripts/build-remixes.ts",
     "level": "node scripts/level.ts",
-    "visual": "node scripts/visual.mjs"
+    "visual": "node scripts/visual.mjs",
+    "regress": "node scripts/regress.mjs"
   },
   "dependencies": {
     "@fontsource-variable/geist": "^5.3.0",
