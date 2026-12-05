@@ -25,6 +25,8 @@ export interface Settings {
   showTiming: boolean;
   /** Race a translucent replay of the best attempt at the track. */
   reducedMotion: boolean;
+  /** The track is built ahead of the player and taken apart behind. Off shows everything in view as it is. */
+  worldStreaming: boolean;
   highContrast: boolean;
   haptics: boolean;
   /** Keyboard bindings. Saves from before 2.2.0 have none and get the defaults. */
@@ -105,7 +107,7 @@ export const STORAGE_KEY = 'geometry_rush_v2_profile';
 export function defaultSettings(): Settings {
   return {
     master: 0.8, music: 0.8, sfx: 0.8, muted: false, audioOffsetMs: 0,
-    quality: 'auto', particles: true, shake: true, flashes: true, showFps: false,
+    quality: 'auto', particles: true, shake: true, flashes: true, showFps: false, worldStreaming: true,
     autoRetry: true, showProgress: true, showSync: true, showTiming: true,
     reducedMotion: false, highContrast: false, haptics: true,
     keys: defaultBindings(),
@@ -116,7 +118,7 @@ export function defaultSettings(): Settings {
 export type SettingsSection = 'audio' | 'video' | 'gameplay' | 'access';
 export const SETTINGS_SECTIONS: Record<SettingsSection, readonly (keyof Settings)[]> = {
   audio: ['master', 'music', 'sfx', 'muted', 'audioOffsetMs'],
-  video: ['quality', 'particles', 'shake', 'flashes', 'showFps'],
+  video: ['quality', 'particles', 'worldStreaming', 'shake', 'flashes', 'showFps'],
   gameplay: ['autoRetry', 'showProgress', 'showSync', 'showTiming', 'haptics', 'keys'],
   access: ['reducedMotion', 'highContrast'],
 };
@@ -248,6 +250,7 @@ export function sanitizeProfile(raw: unknown, now = Date.now()): Profile {
     d.shake = bool(s.shake, d.shake);
     d.flashes = bool(s.flashes, d.flashes);
     d.showFps = bool(s.showFps, d.showFps);
+    d.worldStreaming = bool(s.worldStreaming, d.worldStreaming);
     d.autoRetry = bool(s.autoRetry, d.autoRetry);
     d.showProgress = bool(s.showProgress, d.showProgress);
     d.showSync = bool(s.showSync, d.showSync);

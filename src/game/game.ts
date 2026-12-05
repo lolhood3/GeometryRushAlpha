@@ -97,6 +97,8 @@ export interface LiveState {
   speed: number;
   instances: number;
   particles: number;
+  /** Chunks of the track held ready to draw. */
+  chunks: number;
   /** Share of the full particle and effect load the frame rate currently affords, 0.25 to 1. */
   effects: number;
   resolution: string;
@@ -171,7 +173,7 @@ export class Game {
     newBest: false, awaitRetry: false, rival: false, result: null, audio: false,
   };
   readonly live: LiveState = {
-    progress: 0, streak: 0, syncRate: 0, fps: 60, pulse: 0, beat: 0, speed: 1, instances: 0, particles: 0, effects: 1, resolution: '',
+    progress: 0, streak: 0, syncRate: 0, fps: 60, pulse: 0, beat: 0, speed: 1, instances: 0, particles: 0, chunks: 0, effects: 1, resolution: '',
     timing: { seq: 0, off: 0, hit: false }, ghost: false,
   };
 
@@ -265,6 +267,7 @@ export class Game {
     this.canvas = canvas;
     this.store = store;
     this.renderer = new Renderer(canvas);
+    this.world.attach(this.particles);
     this.transport = new Transport(this.audio, this.music);
     this.settings = store.profile.settings;
     this.look = resolveLook(store.profile.loadout);
@@ -417,6 +420,16 @@ export class Game {
     this.live.effects = share;
   }
 
+  /**
+   * How much of the track's building and breaking is shown. Reduced motion keeps only a fade. Full detail (light
+   * trailing a piece as it comes down, sparks where it lands) is for when the frame rate affords most of the effects
+   * and particles are on; in between, pieces move and that is all.
+   */
+  private streamDetail(): number {
+    if (this.settings.reducedMotion) return 0;
+    return this.settings.particles && this.budget.share >= 0.55 && this.qualityTier() !== 'low' ? 2 : 1;
+  }
+
   private qualityTier(): 'low' | 'medium' | 'high' {
     const q = this.settings.quality;
     if (q !== 'auto') return q;
@@ -483,6 +496,7 @@ export class Game {
     this.theme = new ThemeTrack(this.attract.level);
     this.trail.reset();
     this.particles.clear();
+    this.world.reset();
     this.playerAlpha = 1;
     this.flash = 0;
     this.camera.zoomTarget = 1;
@@ -553,6 +567,7 @@ export class Game {
     this.setSection(practice ? section : 0);
     this.intro = id === INTRO_LEVEL && this.state.section === 0 && introWanted(this.store.profile) ? new IntroTracker() : null;
     this.particles.clear();
+    this.world.reset();
     this.camera.backdrop = false;
     this.input.setEnabled(true);
     this.beginAttempt(LEAD_FIRST);
@@ -685,6 +700,7 @@ export class Game {
     this.pending.length = 0;
     this.input.setEnabled(false);
     this.particles.clear();
+    this.world.reset();
     this.lastJumpX = NaN;
     this.resuming = false;
     this.trail.reset();
@@ -1287,6 +1303,7 @@ export class Game {
     lv.speed = s.speed;
     lv.instances = this.renderer.lastInstances;
     lv.particles = this.particles.count;
+    lv.chunks = this.world.stream.stats.loaded;
     for (const fn of this.frameListeners) fn();
     // A paused game is a still picture: its frames say nothing about what the run can afford.
     if (!frozen) this.govern(dt);
@@ -1375,13 +1392,15 @@ export class Game {
     const view: WorldView = {
       level: s.level, used: s.used, beat, time: this.time, pulse,
       left: cam.left, right: cam.right, palette: pal,
+      focus: s.won ? this.wonX : this.pose.x, still: !this.settings.worldStreaming, detail: this.streamDetail(),
     };
     this.world.draw(r, view);
 
     if (this.state.mode === 'play' && this.state.practice) {
       const green = pack([0.4, 1, 0.6]);
       for (const cp of this.checkpoints) {
-        if (cp.x < cam.left - 1 || cp.x > cam.right + 1) continue;
+        // A checkpoint goes with the stretch of track it stands on.
+        if (cp.x < cam.left - 1 || cp.x > cam.right + 1 || cp.x < this.world.stream.safeFrom) continue;
         r.shape(Shape.Box, cp.x, cp.y, 0.2, 0.2, Math.PI / 4, pack([0.4, 1, 0.6], 0.25), green, 0.05, 0.4, 0.5, 0.02);
       }
     }
@@ -1437,7 +1456,14 @@ export class Game {
       navigator.userAgent,
       `Screen: ${Math.round(this.cssW)}×${Math.round(this.cssH)} at ${+(window.devicePixelRatio || 1).toFixed(3)}×, drawn at ${r.width}×${r.height}${document.fullscreenElement ? ', fullscreen' : ''}`,
       `Quality: ${q}${q === 'auto' ? ` (step ${this.scaleIdx + 1} of ${SCALES.length})` : ''}, effects ${Math.round(this.budget.share * 100)}%, ${Math.round(this.loop.fps)} FPS`,
+      this.streamReport(),
     ]).join('\n');
+  }
+
+  private streamReport(): string {
+    const st = this.world.stream.stats;
+    const mode = !this.settings.worldStreaming ? 'off' : ['fade only', 'moving', 'full'][this.streamDetail()];
+    return `World streaming: ${mode}; ${st.loaded} of ${st.total} chunks held (most ${st.peak}, pool ${st.pool}), ${st.prepared} prepared, ${st.released} released, ${st.urgent} prepared in a hurry, ${st.resets} restarts`;
   }
 
   /** Keeps the frame rate: thins effects when frames run long and, on Auto, lowers the render resolution after that. */

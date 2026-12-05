@@ -10,6 +10,46 @@ import type { Release } from './types.ts';
  */
 export const RELEASES: readonly Release[] = [
   {
+    id: 'v2-6-0',
+    version: '2.6.0',
+    title: 'Rush World',
+    date: '2026-12-04',
+    category: 'Minor Update',
+    era: 'v2',
+    description: 'The track is now streamed. It is held in short stretches that are prepared ahead of you, assembled from above as they come into view, and broken up and let go once they are behind you. How the tracks play is unchanged: every obstacle is where it was and acts when it did.',
+    features: [
+      'The world builds itself ahead of you. Ground, platforms, spikes, saws, pads, orbs and gates come down from above and settle into place as they enter the screen, structure first, then hazards, then the things you press',
+      'The world breaks up behind you. A few cells after you pass it, each piece tips, drops, fades and sheds fragments',
+      'Everything near you is always whole. From three cells behind you to six ahead nothing is ever moving, half built or fading, on any screen and at any speed, so what you can touch is drawn exactly where it is',
+      'Building follows the distance you travel, not the clock. Pausing, dying or a hidden tab holds the world as it stands, and a restart or a checkpoint puts the whole view in place at once',
+      'Settings → Video → World streaming turns the effect off. The track in view is then simply there, as before',
+    ],
+    improvements: [
+      'The effect follows what the device can draw. At full detail a piece trails light as it comes down and throws sparks where it lands; when frames run long, on the Low preset or with particles off, pieces only move; with Reduced motion on they fade in and out and nothing moves',
+      'Only the stretch of track near you is held ready to draw: five or six chunks of eight cells out of the 76 to 142 a track has. They are prepared one a frame a little before they are needed, and reused for the track ahead when released, so a long session holds what a short one does',
+      'Pieces outside the screen are no longer sent to be drawn. With World streaming off this is about a fifth fewer track pieces a frame than 2.5.5 drew',
+      'The FPS readout shows how many chunks are held, and the render report in Settings lists what the stream has prepared and released',
+    ],
+    fixes: [],
+    sections: [
+      {
+        title: 'What it costs',
+        items: [
+          'The effect is not free, and the game does not draw faster for having it. 2.5.5 already drew only the part of the track in view, about 24 pieces a frame in a single draw call, so there was little left to save',
+          'Measured over whole runs of Apex and Quantum at 1366×768: draw calls per frame are unchanged at 4. Track pieces per frame go from 24 to 30 with the effect at full detail and to 27 with it reduced, because a stretch of ground that is being built or broken is drawn as separate tiles. With the effect off they fall to 19',
+          'Working out the track for a frame takes 0.007 ms where it took 0.002 ms. A frame at 60 a second has 16.7 ms',
+          'Nothing is created on the graphics card while you play, as before, and memory after a run is what it was before it',
+        ],
+      },
+      {
+        title: 'Unchanged',
+        items: [
+          'The tracks, the simulation, collision and timing. Reference runs, run codes, stored best runs, records and Daily Remix are untouched',
+        ],
+      },
+    ],
+  },
+  {
     id: 'v2-5-5',
     version: '2.5.5',
     label: 'Hotfix 07',

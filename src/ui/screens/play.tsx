@@ -293,7 +293,7 @@ export function PlayScreen() {
     }
     if (coachBeat.current) coachBeat.current.style.transform = `rotate(45deg) scale(${(0.7 + Math.min(1, lv.pulse) * 0.6).toFixed(3)})`;
     if (perf.current && (l.frame++ & 15) === 0) {
-      perf.current.textContent = `${Math.round(lv.fps)} FPS · ${lv.resolution} · ${lv.instances} quads · ${lv.particles} particles · effects ${Math.round(lv.effects * 100)}%`;
+      perf.current.textContent = `${Math.round(lv.fps)} FPS · ${lv.resolution} · ${lv.instances} quads · ${lv.particles} particles · ${lv.chunks} chunks · effects ${Math.round(lv.effects * 100)}%`;
     }
   });
 
