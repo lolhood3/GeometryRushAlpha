@@ -421,6 +421,26 @@ export class Game {
   }
 
   /**
+   * Sets up the frame's lighting and adds the lights the player carries. Everything else that shines (orbs, pads,
+   * gates, saws, shards) adds its own as the track is drawn. Lighting and the floor's grid are for the Medium and
+   * High presets and are dropped when the frame rate affords less than half of the effects; the track and its
+   * hazards look the same without them, since nothing a run depends on is lit.
+   */
+  private light(r: Renderer, pulse: number): void {
+    const tier = this.qualityTier();
+    r.lighting = tier !== 'low' && this.budget.share >= 0.4;
+    r.floorGrid = tier !== 'low';
+    r.pulse = pulse;
+    if (!r.lighting) return;
+    const a = this.playerAlpha;
+    if (a <= 0.01) return;
+    // The player is the brightest thing on the track and its light swells on the beat.
+    const k = (0.85 + pulse * 0.45) * a;
+    r.light(this.pose.x, this.pose.y, 5.2, 1.1, this.look.primary, k, Infinity);
+    if (this.twinPose.alpha > 0.01) r.light(this.twinPose.x, this.twinPose.y, 4.2, 1.1, this.twinLook.primary, k * 0.8, 1e9);
+  }
+
+  /**
    * How much of the track's building and breaking is shown. Reduced motion keeps only a fade. Full detail (light
    * trailing a piece as it comes down, sparks where it lands) is for when the frame rate affords most of the effects
    * and particles are on; in between, pieces move and that is all.
@@ -1389,6 +1409,7 @@ export class Game {
     r.background(bg);
 
     r.setCamera(cam.x + cam.shakeX, cam.y + cam.shakeY, cam.scale);
+    this.light(r, pulse);
     const view: WorldView = {
       level: s.level, used: s.used, beat, time: this.time, pulse,
       left: cam.left, right: cam.right, palette: pal,

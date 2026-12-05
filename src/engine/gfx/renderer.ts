@@ -1,9 +1,18 @@
 import type { RGB } from './color.ts';
 import { RenderDiagnostics, glErrorName, type GpuInfo } from './diagnostics.ts';
 import { PIECE_VERTICES, ribbonMesh, VERTEX_FLOATS } from './ribbon.ts';
-import { BG_FS, BG_VS, RIBBON_FS, RIBBON_VS, SHAPE_FS, SHAPE_VS } from './shaders.ts';
+import { BG_FS, BG_VS, LIT_FS, MAX_LIGHTS, RIBBON_FS, RIBBON_VS, SHAPE_FS, SHAPE_VS } from './shaders.ts';
 
-export const Shape = { Box: 0, Circle: 1, Tri: 2, Saw: 3, Blob: 4, Fade: 5, Block: 6, Hex: 7 } as const;
+export const Shape = { Box: 0, Circle: 1, Tri: 2, Saw: 3, Blob: 4, Fade: 5, Block: 6, Hex: 7, Floor: 8 } as const;
+
+/**
+ * Materials. A shape is emissive unless `Lit` is added to its number: an emissive shape looks the same wherever it
+ * is, which is what hazards and everything the player must read at speed use. A lit shape also takes light from the
+ * frame's lights, with a bevel round its rim that gives it relief. `Shape.Floor` is always lit.
+ */
+export const Lit = 16;
+/** Lit instances one batch holds. */
+const MAX_LIT = 512;
 
 const STRIDE = 48;
 const MAX_INSTANCES = 4096;
@@ -86,6 +95,24 @@ export class Renderer {
   lost = false;
   /** Instances submitted during the last frame (diagnostics). */
   lastInstances = 0;
+  /** False to draw without lights: lit shapes then look as emissive ones do. For weak devices. */
+  lighting = true;
+  /** False to leave the floor plain. */
+  floorGrid = true;
+  /** The beat pulse, 0..1, for materials that answer it. Set once a frame. */
+  pulse = 0;
+  /** Lit instances in the last frame. */
+  lastLit = 0;
+  private frameLit = 0;
+  private litCount = 0;
+  private readonly litF32 = new Float32Array(MAX_LIT * 12);
+  private readonly litU32 = new Uint32Array(this.litF32.buffer);
+  private litProg!: WebGLProgram;
+  /** Lights in this frame. */
+  lightCount = 0;
+  private readonly lightPos = new Float32Array(MAX_LIGHTS * 4);
+  private readonly lightCol = new Float32Array(MAX_LIGHTS * 3);
+  private readonly lightRank = new Float64Array(MAX_LIGHTS);
   /** Frame timing and rendering faults since the game opened. */
   readonly diag = new RenderDiagnostics();
   /** Called when the browser takes the context away, and when it has been rebuilt. */
@@ -182,6 +209,9 @@ export class Renderer {
     this.bgProg = link(gl, BG_VS, BG_FS);
     const loc = (p: WebGLProgram, name: string, key = name) => { this.u[key] = gl.getUniformLocation(p, name); };
     loc(this.shapeProg, 'u_cam', 's_cam'); loc(this.shapeProg, 'u_px', 's_px');
+    this.litProg = link(gl, SHAPE_VS, LIT_FS);
+    loc(this.litProg, 'u_cam', 'l_cam'); loc(this.litProg, 'u_px', 'l_px');
+    loc(this.litProg, 'u_light', 'l_light'); loc(this.litProg, 'u_lcol', 'l_lcol'); loc(this.litProg, 'u_nl', 'l_nl'); loc(this.litProg, 'u_env', 'l_env');
     loc(this.ribbonProg, 'u_cam', 'r_cam'); loc(this.ribbonProg, 'u_color', 'r_color'); loc(this.ribbonProg, 'u_core', 'r_core');
     for (const n of ['u_res', 'u_time', 'u_pulse', 'u_energy', 'u_horizon', 'u_scroll', 'u_quality', 'u_sky0', 'u_sky1', 'u_acc', 'u_acc2']) {
       loc(this.bgProg, n);
@@ -248,7 +278,32 @@ export class Renderer {
     const gl = this.gl;
     gl.viewport(0, 0, this.width, this.height);
     this.count = 0;
+    this.litCount = 0;
     this.frameInstances = 0;
+    this.frameLit = 0;
+    this.lightCount = 0;
+  }
+
+  /**
+   * Adds a light to the frame. It reaches `radius` world units and stands `height` above the plane the game is
+   * played in; `intensity` scales its colour. A frame holds `MAX_LIGHTS`: when it is full, the light of the lowest
+   * `priority` gives way. Lights apply to everything drawn after them, so add them before the first shape.
+   */
+  light(x: number, y: number, radius: number, height: number, c: RGB, intensity: number, priority = 0): void {
+    if (!this.lighting || intensity <= 0.003) return;
+    let i = this.lightCount;
+    if (i === MAX_LIGHTS) {
+      i = 0;
+      for (let k = 1; k < MAX_LIGHTS; k++) if (this.lightRank[k] < this.lightRank[i]) i = k;
+      if (this.lightRank[i] >= priority) return;
+      // The batch drawn so far was lit by the light that is leaving.
+    } else {
+      this.lightCount++;
+    }
+    const p = this.lightPos, q = this.lightCol;
+    p[i * 4] = x; p[i * 4 + 1] = y; p[i * 4 + 2] = radius; p[i * 4 + 3] = height;
+    q[i * 3] = c[0] * intensity; q[i * 3 + 1] = c[1] * intensity; q[i * 3 + 2] = c[2] * intensity;
+    this.lightRank[i] = priority;
   }
 
   /** `cx, cy`: world point at the centre of the screen. `scale`: device px per world unit. */
@@ -294,6 +349,24 @@ export class Renderer {
     shape: number, x: number, y: number, hw: number, hh: number, rot: number,
     fill: number, line: number, stroke = 0, glowR = 0, glowS = 0, p1 = 0,
   ): void {
+    if (shape >= Shape.Floor) {
+      // Lit material. With nothing to light it by it is an ordinary box or block, drawn by the ordinary shader.
+      const floor = shape === Shape.Floor;
+      if (floor ? this.floorGrid || this.lighting : this.lighting) {
+        if (this.litCount === MAX_LIT) this.flush();
+        const i = this.litCount * 12;
+        const f = this.litF32;
+        f[i] = x; f[i + 1] = y; f[i + 2] = hw; f[i + 3] = hh;
+        f[i + 4] = rot; f[i + 5] = shape; f[i + 6] = p1; f[i + 7] = stroke;
+        f[i + 8] = glowR; f[i + 9] = glowS;
+        this.litU32[i + 10] = fill;
+        this.litU32[i + 11] = line;
+        this.litCount++;
+        return;
+      }
+      shape = floor ? Shape.Box : shape - Lit;
+      if (floor) line = 0;
+    }
     if (this.count === MAX_INSTANCES) this.flush();
     const i = this.count * 12;
     const f = this.f32;
@@ -305,18 +378,51 @@ export class Renderer {
     this.count++;
   }
 
+  /**
+   * Ends a layer: what comes after is drawn over everything queued so far, lit or not. It costs draw calls only
+   * when lit shapes are waiting; with nothing lit the one batch is already in order.
+   */
+  layer(): void {
+    if (this.litCount > 0) this.flush();
+  }
+
+  /**
+   * Draws what has been queued: the lit shapes first, then the rest over them. Call it between two groups of
+   * shapes when a lit shape of the second must cover an unlit one of the first.
+   */
   flush(): void {
-    if (this.count === 0) return;
+    if (this.count === 0 && this.litCount === 0) return;
     const gl = this.gl;
-    gl.useProgram(this.shapeProg);
     gl.bindVertexArray(this.shapeVao);
     gl.bindBuffer(gl.ARRAY_BUFFER, this.instanceBuf);
-    gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.f32, 0, this.count * 12);
-    gl.uniform4f(this.u.s_cam, this.camX, this.camY, (2 * this.camScale) / this.width, (2 * this.camScale) / this.height);
-    gl.uniform1f(this.u.s_px, 1 / this.camScale);
-    gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, this.count);
-    this.frameInstances += this.count;
-    this.count = 0;
+    const sx = (2 * this.camScale) / this.width, sy = (2 * this.camScale) / this.height;
+    if (this.litCount > 0) {
+      const u = this.u;
+      gl.useProgram(this.litProg);
+      gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.litF32, 0, this.litCount * 12);
+      gl.uniform4f(u.l_cam, this.camX, this.camY, sx, sy);
+      gl.uniform1f(u.l_px, 1 / this.camScale);
+      const lights = this.lighting ? this.lightCount : 0;
+      gl.uniform1i(u.l_nl, lights);
+      if (lights > 0) {
+        gl.uniform4fv(u.l_light, this.lightPos);
+        gl.uniform3fv(u.l_lcol, this.lightCol);
+      }
+      gl.uniform2f(u.l_env, this.floorGrid ? 1 : 0, this.pulse);
+      gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, this.litCount);
+      this.frameInstances += this.litCount;
+      this.frameLit += this.litCount;
+      this.litCount = 0;
+    }
+    if (this.count > 0) {
+      gl.useProgram(this.shapeProg);
+      gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.f32, 0, this.count * 12);
+      gl.uniform4f(this.u.s_cam, this.camX, this.camY, sx, sy);
+      gl.uniform1f(this.u.s_px, 1 / this.camScale);
+      gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, this.count);
+      this.frameInstances += this.count;
+      this.count = 0;
+    }
   }
 
   /**
@@ -343,5 +449,6 @@ export class Renderer {
   end(): void {
     this.flush();
     this.lastInstances = this.frameInstances;
+    this.lastLit = this.frameLit;
   }
 }

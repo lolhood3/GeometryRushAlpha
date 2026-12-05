@@ -12,6 +12,7 @@ layout(location=7) in vec4 a_line;
 uniform vec4 u_cam;
 uniform float u_px;
 out vec2 v_p;
+out vec2 v_world;
 flat out vec2 v_size;
 flat out vec4 v_par;
 flat out vec2 v_glow;
@@ -20,19 +21,41 @@ flat out vec4 v_line;
 void main() {
   // The quad must reach as far as the glow does. A rounded triangle is larger than its
   // half extents by its corner radius, so its glow starts that much further out.
-  float grown = a_rs.y > 1.5 && a_rs.y < 2.5 ? a_ps.x : 0.0;
+  // The shape number carries the material in its upper part (16 = lit).
+  float kind = a_rs.y >= 15.5 ? a_rs.y - 16.0 : a_rs.y;
+  float grown = kind > 1.5 && kind < 2.5 ? a_ps.x : 0.0;
   float pad = a_glow.x + grown + u_px * 1.5;
   vec2 local = a_corner * (a_size + pad);
   float c = cos(a_rs.x), s = sin(a_rs.x);
   vec2 world = a_pos + vec2(local.x * c - local.y * s, local.x * s + local.y * c);
   gl_Position = vec4((world - u_cam.xy) * u_cam.zw, 0.0, 1.0);
   v_p = local;
+  v_world = world;
   v_size = a_size;
   v_par = vec4(a_rs.y, a_ps.x, a_ps.y, 0.0);
   v_glow = a_glow;
   v_fill = a_fill;
   v_line = a_line;
 }`;
+
+/** Stroke, alpha and glow: the end of both shape shaders. Expects d, stroke, inside, fill, fillMul and aa. */
+const FINISH = `  float band = stroke > 0.0 ? inside * smoothstep(-stroke - aa, -stroke + aa, d) : 0.0;
+  vec3 rgb = mix(fill.rgb, v_line.rgb, band * v_line.a);
+  float alpha = mix(fill.a * fillMul, 1.0, band * v_line.a) * inside;
+  // Glow: an exponential falloff over the glow radius. On its own it never reaches zero: at the
+  // radius, which is where the quad ends, 5% of it is left, and that showed as the outline of the
+  // quad around every glowing shape. The outer half is eased out so nothing is left at the edge.
+  //
+  // Inside a filled shape the glow is a flat share of its strength, which lifts the fill. An
+  // outline with no fill has nothing to lift, and the same flat share filled it with a haze: a
+  // ring drew as a ring with a faint disc in it. There the glow now falls off inwards from the
+  // stroke exactly as it does outwards, and the middle is left clear.
+  float hollow = 1.0 - smoothstep(0.0, 0.04, v_fill.a);
+  float open = hollow * (1.0 - band);
+  float dist = max(d, 0.0) + max(-d - stroke, 0.0) * hollow;
+  float reach = clamp(dist / max(v_glow.x, 0.0001), 0.0, 1.0);
+  float glow = v_glow.y * exp(-reach * 3.0) * (1.0 - smoothstep(0.5, 1.0, reach)) * (1.0 - inside * 0.65 * (1.0 - open));
+`;
 
 export const SHAPE_FS = `#version 300 es
 precision highp float;
@@ -112,23 +135,115 @@ void main() {
     fill.rgb += v_line.rgb * (line * 0.10 + top * top * 0.07);
   }
 
-  float band = stroke > 0.0 ? inside * smoothstep(-stroke - aa, -stroke + aa, d) : 0.0;
-  vec3 rgb = mix(fill.rgb, v_line.rgb, band * v_line.a);
-  float alpha = mix(fill.a * fillMul, 1.0, band * v_line.a) * inside;
-  // Glow: an exponential falloff over the glow radius. On its own it never reaches zero: at the
-  // radius, which is where the quad ends, 5% of it is left, and that showed as the outline of the
-  // quad around every glowing shape. The outer half is eased out so nothing is left at the edge.
-  //
-  // Inside a filled shape the glow is a flat share of its strength, which lifts the fill. An
-  // outline with no fill has nothing to lift, and the same flat share filled it with a haze: a
-  // ring drew as a ring with a faint disc in it. There the glow now falls off inwards from the
-  // stroke exactly as it does outwards, and the middle is left clear.
-  float hollow = 1.0 - smoothstep(0.0, 0.04, v_fill.a);
-  float open = hollow * (1.0 - band);
-  float dist = max(d, 0.0) + max(-d - stroke, 0.0) * hollow;
-  float reach = clamp(dist / max(v_glow.x, 0.0001), 0.0, 1.0);
-  float glow = v_glow.y * exp(-reach * 3.0) * (1.0 - smoothstep(0.5, 1.0, reach)) * (1.0 - inside * 0.65 * (1.0 - open));
-  o = vec4(rgb * alpha + v_line.rgb * glow, alpha);
+${FINISH}  o = vec4(rgb * alpha + v_line.rgb * glow, alpha);
+}`;
+
+/** Lights a frame can hold. The lit shader loops over them for every pixel it draws, so this is kept small. */
+export const MAX_LIGHTS = 6;
+
+/**
+ * The lit pass: boxes, structural blocks and the floor, which take light from the frame's lights.
+ *
+ * It is a program of its own, and that was measured, not assumed. With the lighting written into the one shape
+ * shader, every pixel of every shape paid for it, glow halos and particles included, whether or not it was lit:
+ * a frame took a sixth longer on the software renderer even with every light switched off. Only what is lit
+ * goes through this program; everything else runs the shader it always did.
+ */
+export const LIT_FS = `#version 300 es
+precision highp float;
+#define MAX_LIGHTS ${MAX_LIGHTS}
+in vec2 v_p;
+in vec2 v_world;
+flat in vec2 v_size;
+flat in vec4 v_par;
+flat in vec2 v_glow;
+flat in vec4 v_fill;
+flat in vec4 v_line;
+uniform float u_px;
+uniform vec4 u_cam;
+// Lights: position in the world, reach, and height above the plane the game is played in.
+uniform vec4 u_light[MAX_LIGHTS];
+uniform vec3 u_lcol[MAX_LIGHTS];
+uniform int u_nl;
+// x: 1 draws the floor's grid. y: the beat pulse, 0..1.
+uniform vec2 u_env;
+out vec4 o;
+
+// The floor in front of the track, seen from a little above: FLOOR_EYE is the height of the eye over it and
+// FLOOR_FAR the distance to the track line, both in cells.
+const float FLOOR_EYE = 3.2;
+const float FLOOR_FAR = 13.0;
+
+float sdBox(vec2 p, vec2 b, float r) {
+  vec2 q = abs(p) - b + r;
+  return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
+}
+
+void main() {
+  int shape = int(v_par.x + 0.5);
+  if (shape >= 16) shape -= 16;
+  float p1 = v_par.y;
+  float stroke = v_par.z;
+  vec2 p = v_p;
+  float d = sdBox(p, v_size, p1);
+  float fillMul = 1.0;
+  float aa = u_px;
+  float inside = 1.0 - smoothstep(-aa, aa, d);
+  vec4 fill = v_fill;
+  vec3 shine = vec3(0.0);
+
+  if (shape == 8) {
+    // The floor. A point this far below the track line lies nearer the eye: m is its distance as a share of the
+    // track line's. What is nearer is spread wider and passes faster, which is all the depth there is to it.
+    float dy = max(v_size.y - p.y, 0.0);
+    float m = FLOOR_EYE / (FLOOR_EYE + dy);
+    float fx = u_cam.x + (v_world.x - u_cam.x) * m;
+    float fz = FLOOR_FAR * (1.0 - m);
+    // Lines across the track every two cells, and lines along it every two cells of depth. Widths are in screen
+    // cells, so a line is as thin near as far.
+    float ax = abs(fract(fx * 0.5 + 0.5) - 0.5) * 2.0 / m;
+    float az = abs(fract(fz * 0.5 + 0.5) - 0.5) * 2.0 * (FLOOR_EYE + dy) * (FLOOR_EYE + dy) / (FLOOR_FAR * FLOOR_EYE);
+    float w = 0.018 + aa;
+    float grid = max(1.0 - smoothstep(w, w + aa * 1.5, ax), 1.0 - smoothstep(w, w + aa * 1.5, az));
+    // Far lines crowd together: they fade out towards the track line. The grid answers the beat.
+    grid *= u_env.x * (0.05 + 0.2 * (1.0 - m)) * smoothstep(0.0, 0.35, dy) * (1.0 + u_env.y * 0.8);
+    // Pools of light on the floor under whatever shines above it. A light higher up throws a fainter pool.
+    vec3 pool = vec3(0.0);
+    for (int i = 0; i < MAX_LIGHTS; i++) {
+      if (i >= u_nl) break;
+      vec4 L = u_light[i];
+      float h = max(L.y, 0.0) + 0.5;
+      float d2 = (fx - L.x) * (fx - L.x) + fz * fz * 1.6 + h * h;
+      float a = max(0.0, 1.0 - d2 / (L.z * L.z));
+      pool += u_lcol[i] * a * a * (h / sqrt(d2));
+    }
+    fill.rgb += v_line.rgb * grid + pool * (0.16 + grid * 2.0);
+  } else {
+    if (shape == 6) {
+      // Structural block: subtle inner cell grid anchored to the block corner.
+      vec2 g = abs(fract(p + v_size + 0.5) - 0.5);
+      float line = 1.0 - smoothstep(0.0, aa * 1.5 + 0.015, min(g.x, g.y));
+      float top = clamp((p.y + v_size.y) / (2.0 * v_size.y), 0.0, 1.0);
+      fill.rgb += v_line.rgb * (line * 0.10 + top * top * 0.07);
+    }
+    // Relief. A lit shape has a bevel round its rim: the surface tips outwards there, so the side towards a light
+    // catches it and the far side does not. The direction of the tip is the slope of the distance field on screen,
+    // which is the same as in the world. The face in between catches light as a flat surface does.
+    float rim = smoothstep(-0.17, -0.01, d);
+    vec2 g = vec2(dFdx(d), dFdy(d));
+    float gn = length(g);
+    vec3 n = normalize(vec3(gn > 0.00001 ? g / gn * rim * 0.95 : vec2(0.0), 1.0 - rim * 0.8));
+    for (int i = 0; i < MAX_LIGHTS; i++) {
+      if (i >= u_nl) break;
+      vec4 L = u_light[i];
+      vec3 to = vec3(L.xy - v_world, L.w);
+      float a = max(0.0, 1.0 - dot(to.xy, to.xy) / (L.z * L.z));
+      shine += u_lcol[i] * a * a * max(dot(n, normalize(to)), 0.0);
+    }
+    shine *= fill.rgb * 0.55 + v_line.rgb * 0.2 + 0.035;
+  }
+
+${FINISH}  o = vec4((rgb + shine) * alpha + v_line.rgb * glow, alpha);
 }`;
 
 export const RIBBON_VS = `#version 300 es

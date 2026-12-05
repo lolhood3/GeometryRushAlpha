@@ -200,6 +200,21 @@ shows: 0 fade only (Reduced motion), 1 movement, 2 light trails and sparks.
 checks the safe zone, that the chunks hold each object exactly once, that
 ground tiles meet edge to edge, and that the pool does not grow.
 
+## Lighting and the floor (3.0, in progress)
+
+`docs/ROADMAP-3.0.md` is the plan for 3.0 and records what each milestone
+measured.
+
+A frame can hold six lights (`Renderer.light`). The player carries one; orbs,
+pads, gates, saws and shards add their own. A shape is **emissive** unless
+`Lit` is added to its shape number. Hazards and the player are emissive: they
+look the same everywhere. Blocks and slabs are lit, with a bevel that gives
+them relief, and the ground is `Shape.Floor`: a floor in perspective below the
+track line with pools of light on it. Lit shapes are drawn by a program of
+their own (`LIT_FS` in `src/engine/gfx/shaders.ts`) so that nothing else pays
+for the lighting; within one batch the renderer draws lit shapes first.
+The Low preset draws neither lights nor the grid.
+
 ## Visual checks
 
 ```bash

@@ -81,7 +81,7 @@ function AudioPane({ s, set, notify }: PaneProps) {
 
 const QUALITY_NOTES: Record<Quality, string> = {
   auto: 'Starts at full sharpness and lowers the render resolution whenever frames run long. The safe choice on any device.',
-  low: 'Renders at 1× resolution with a simpler backdrop and fewer particles. Fastest.',
+  low: 'Renders at 1× resolution with a simpler backdrop, a plain floor, no lighting and fewer particles. Fastest.',
   medium: 'Renders at up to 1.5× resolution with most particles.',
   high: 'Renders at up to 2× resolution with every particle. Sharpest, and the heaviest on the device.',
 };
