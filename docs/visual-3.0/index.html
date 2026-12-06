@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Geometry Rush 3.0 — what it looks like now, and what is proposed</title>
+<style>
+  :root { color-scheme: dark; }
+  body { margin: 0; background: #07080c; color: #e9ecf3; font: 15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  main { max-width: 1900px; margin: 0 auto; padding: 28px 22px 60px; }
+  h1 { font-size: 26px; margin: 0 0 6px; letter-spacing: .02em; }
+  h2 { font-size: 19px; margin: 44px 0 4px; letter-spacing: .08em; text-transform: uppercase; }
+  p { margin: 6px 0; max-width: 100ch; color: #b9c0cf; }
+  .warn { border-left: 3px solid #ffb627; padding: 8px 14px; background: #14110a; color: #f0e2c0; margin: 14px 0 6px; max-width: 100ch; }
+  .row { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-top: 12px; }
+  .arc { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-top: 10px; }
+  figure { margin: 0; position: relative; }
+  figure img, figure canvas { display: block; width: 100%; height: auto; border: 1px solid #222838; background: #000; }
+  figcaption { font: 12px/1.4 ui-monospace, Menlo, Consolas, monospace; color: #98a2b8; padding: 5px 2px 0; }
+  figcaption b { color: #fff; font-weight: 600; }
+  .mock img, .mock canvas { border-color: #ffb627; }
+  button { font: inherit; font-size: 13px; background: #1a2030; color: #fff; border: 1px solid #39425a; padding: 5px 12px; margin-top: 6px; cursor: pointer; }
+  button:hover { background: #242c42; }
+  @media (max-width: 900px) { .row, .arc { grid-template-columns: 1fr; } }
+</style>
+<main>
+  <h1>Geometry Rush 3.0 — now, and proposed</h1>
+  <p>Each row is one moment of one track: nine beats into its first drop, 1366 × 768, High quality. The first two
+    pictures are the game itself (2.6.0, and the 3.0 branch after M1–M4), taken in a headless browser. The third is
+    not the game.</p>
+  <div class="warn"><b>The pictures framed in amber are mock-ups.</b> A script (<code>mockup.js</code>) drew them with
+    the browser's 2D canvas from the objects that were on screen at that moment. They show the look that
+    <a href="../VISUAL-3.0.md" style="color:#ffd27a">docs/VISUAL-3.0.md</a> proposes; nothing in them is built, and how
+    they were drawn says nothing about what the look will cost in the game. The heads-up display is left out of them.</div>
+  <div id="rows"></div>
+</main>
+<script src="states.js"></script>
+<script src="mockup.js"></script>
+<script>
+  const T = [
+    ['genesis', 'Genesis — First light', 'A still sea before sunrise, and stones that hang over it. The sun comes up as the song goes: it is the light, and everything is lit from its side.'],
+    ['velocity', 'Velocity — Night line', 'A raised line through a city in the rain. A gantry goes by every bar. The city is a long way down.'],
+    ['overdrive', 'Overdrive — The foundry', 'A furnace hall. The light comes from underneath, from the metal running below the walkway: undersides glow, tops are dark.'],
+    ['quantum', 'Quantum — The lattice', 'No ground and no sky: the inside of a crystal with a point of light at its heart. Nothing glides here; it steps, on the beat.'],
+    ['apex', 'Apex — Above the storm', 'Black rock over a sea of cloud. The light is the aurora overhead and the lightning underneath.'],
+  ];
+  const rows = document.getElementById('rows');
+  const fig = (src, cap, cls = '') => `<figure class="${cls}"><img src="${src}" alt="" loading="lazy"><figcaption>${cap}</figcaption></figure>`;
+  for (const [id, name, text] of T) {
+    const s = document.createElement('section');
+    s.innerHTML = `<h2>${name}</h2><p>${text}</p>
+      <div class="row">
+        ${fig(`v26-${id}.jpg`, '<b>2.6.0</b> · the game')}
+        ${fig(`current-${id}.jpg`, '<b>3.0 today</b> (M1–M4) · the game')}
+        <figure class="mock" data-id="${id}"><img src="intended-${id}.jpg" alt=""><figcaption><b>3.0 proposed</b> · mock-up, the same moment</figcaption></figure>
+      </div>
+      <div class="arc">
+        ${fig(`arc-${id}-8.jpg`, '<b>proposed, first bars</b> · mock-up', 'mock')}
+        ${fig(`arc-${id}-55.jpg`, '<b>proposed, first drop</b> · mock-up', 'mock')}
+        ${fig(`arc-${id}-100.jpg`, '<b>proposed, last bars</b> · mock-up', 'mock')}
+      </div>
+      <button data-move="${id}">Move the camera in the mock-up</button>`;
+    rows.appendChild(s);
+  }
+  const e = document.createElement('section');
+  e.innerHTML = `<h2>Eclipse — Totality</h2><p>The sixth track has a song and no level yet, so there is no picture of the game to put beside this, and nothing of the game's in it: it is the place alone, with a bare track through it. It is made of the same parts as the other five: one light that can be seen (the black sun and its corona), layers at their own distances, one material, one kind of weather.</p>
+    <div class="row"><figure class="mock" data-id="eclipse" style="grid-column: span 2"><img src="intended-eclipse.jpg" alt=""><figcaption><b>proposed</b> · mock-up of the place only</figcaption></figure></div>
+    <button data-move="eclipse">Move the camera in the mock-up</button>`;
+  rows.appendChild(e);
+  // The layers are easier to judge moving: this swaps a mock-up for the same drawing with the camera swaying.
+  let stop = null;
+  document.addEventListener('click', (ev) => {
+    const id = ev.target.dataset && ev.target.dataset.move; if (!id) return;
+    if (stop) stop();
+    const f = document.querySelector(`figure.mock[data-id="${id}"]`), img = f.querySelector('img');
+    if (f.querySelector('canvas')) { f.querySelector('canvas').remove(); img.style.display = ''; ev.target.textContent = 'Move the camera in the mock-up'; return; }
+    const c = document.createElement('canvas'); f.insertBefore(c, img); img.style.display = 'none'; ev.target.textContent = 'Stop';
+    let on = true; stop = () => { on = false; stop = null; };
+    const frame = (ms) => { if (!on || !c.isConnected) return; Mockup.draw(c, id, { t: ms / 1000, dx: Math.sin(ms / 2400) * 2.4, k: 0.55 }); requestAnimationFrame(frame); };
+    requestAnimationFrame(frame);
+  });
+</script>
+</html>

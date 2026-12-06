@@ -81,6 +81,11 @@ replays, practice checkpoints and the solver keep working.
 - Existing tracks must be bit-identical in behaviour until M5 replaces them.
 
 ### M3 — Living world, camera, audio reactions — done (see "M3 report")
+**Correction, 2026-12-06:** the first line below was not delivered. Background
+structures and layers in front of the track were not written (the M3 report
+says so under "Not done"). They are now part of the visual direction: see
+"Visual direction" at the end and `docs/VISUAL-3.0.md`.
+
 - Environment layers: animated background structures, wind-driven particles,
   energy fields; each tied to a gameplay or musical event, none decorative only.
 - Environmental state transitions at song sections.
@@ -1028,3 +1033,56 @@ what it means, and no stored offset is ever changed by the game.**
   reaches (above); neither old run can be replayed.
 - What browsers do to a page's timers when its tab is in the background was
   not tested. The game pauses when hidden; the listening room does not.
+
+## Visual direction (owner, 2026-12-06)
+
+**The owner's finding, after looking at M1–M4 in the game:** the systems are
+there but the difference is far too subtle. The game "still resembles
+Geometry Rush 2.6 with additional lighting, a perspective floor and slightly
+improved glow". 3.0 has to be a new visual experience, not 2.6 lit better.
+
+**Asked for:** the environment rethought, not brighter; several background
+layers with real depth and parallax; solids with dimension, material and
+surface; light that visibly reaches the world; richer particles, atmosphere
+and transitions; a more immersive camera and a world that reacts; a
+recognisable look for each of the five tracks; Eclipse in the same direction
+when its level is made.
+
+**Not wanted:** more bloom, brightness, glow or particles; a different genre;
+effects whose cost has not been measured; another set of unconnected
+rendering features. Audit first, then one proposal.
+
+**Done in answer: an audit and a proposal, no implementation.**
+`docs/VISUAL-3.0.md`, with pictures in `docs/visual-3.0/`.
+
+- *Audit.* The finding is confirmed, with 2.6.0 and today's tree pictured at
+  the same moment of every track. The cause is structural: one backdrop
+  shader serves every track and takes four colours from it; only the floor
+  and block faces are lit; there are two depths; solids are an outline; the
+  air is one mote. M3's "environment layers" were never written (corrected
+  above).
+- *Direction.* Every track is a place, lit by one light that can be seen, and
+  the place changes as its song does. Genesis: first light over a still sea.
+  Velocity: a raised line through a city in the rain. Overdrive: a foundry
+  lit from below. Quantum: the inside of a crystal, where nothing glides.
+  Apex: black rock above a storm, under an aurora. Eclipse: totality.
+- *What it takes.* A scene per track in place of a palette (S1–S10 in the
+  document). Layers, weather, scene states and most of the camera work use
+  what exists; a sky program per scene, solids with faces and materials, the
+  key light, and what lies under the track are engine work. No off-screen
+  buffer is proposed: that stays in M7.
+- *Cost.* Nothing is claimed. Every part gets a switch; a look room (`?look`)
+  shows each scene with its switches and the device's frame times, so that the
+  owner can see and measure it on the Chromebook and phone before levels are
+  built on it; a script here ranks the parts against each other.
+- *The mock-ups are not the game.* They were drawn by a script with the 2D
+  canvas from the objects on screen in the real pictures.
+
+**Where it would sit:** before M5, as its own piece of work, one track
+finished before the next is begun. It does not depend on the layouts or on
+the music's approval, which is still open.
+
+**Waiting on the owner:** whether this is the direction and these the places;
+the engine work; which track first (suggested: Genesis, then Apex as the
+heaviest); trying it on the devices early; the limits in the document's
+section 4. Nothing is built until then.

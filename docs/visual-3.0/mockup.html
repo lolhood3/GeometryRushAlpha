@@ -1,0 +1,15 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Geometry Rush 3.0 — one mock-up</title>
+<style>html,body{margin:0;background:#000}canvas{display:block;width:100vw;height:auto}</style>
+<canvas id="c"></canvas>
+<script src="states.js"></script>
+<script src="mockup.js"></script>
+<script>
+  // mockup.html?track=apex&k=0.55&t=3&dx=0&move=1
+  const q = new URLSearchParams(location.search), track = q.get('track') || 'genesis';
+  const o = { t: Number(q.get('t') || 3), k: Number(q.get('k') || 0.55), dx: Number(q.get('dx') || 0), label: q.get('label') !== '0', note: q.get('note') || '' };
+  const c = document.getElementById('c');
+  const frame = (ms) => { if (q.get('move')) { o.t = ms / 1000; o.dx = Math.sin(ms / 2600) * 2.2; requestAnimationFrame(frame); } Mockup.draw(c, track, o); window.DONE = true; };
+  frame(0);
+</script>
