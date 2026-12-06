@@ -3,7 +3,7 @@ import { Lit, Shape, type Renderer } from '../../engine/gfx/renderer.ts';
 import { TAU } from '../../engine/math.ts';
 import { PShape, type ParticleInit, type Particles } from '../../engine/particles.ts';
 import { Gate, Kind, Orb, Pad, React, Style, Zone } from '../sim/constants.ts';
-import { placeOf, type Level, type Obj, type Place } from '../sim/level.ts';
+import { arrival, placeOf, type Level, type Obj, type Place } from '../sim/level.ts';
 import {
   BROKEN, ChunkState, LANDED, SEEN_MOVING, TICK_UNIT, TILE, WorldStream, pieceLeft, pieceRight, pieceSeed,
   tileCount, tileLeft, tileRight, type IdList,
@@ -56,6 +56,16 @@ export interface WorldView {
   /** The step at which each channel of the track fired in this attempt, or -1 (see `Sim.fired`), and the beats in a step. Left out, nothing has fired. */
   fired?: Int32Array;
   dB?: number;
+  /**
+   * What the music is doing (3.0, see `world/mood.ts`). Left out, the world looks as it does at a middling level
+   * with nothing changing: `intensity` 0.4, the rest 0 and `sweep` -1.
+   */
+  intensity?: number;
+  rise?: number;
+  snare?: number;
+  sweep?: number;
+  /** The zone the player is in (an object's id), or -1. It shows that it has hold of the player. */
+  zone?: number;
 }
 
 const tmp = { x: 0, y: 0 };
@@ -133,6 +143,9 @@ export class WorldRenderer {
   private glow = 0;
   /** The colour of everything that has to do with a channel: what fires it and what answers it. */
   private signal = 0;
+  /** The track line's steady glow and how much the beat adds, from the music's intensity. */
+  private lineGlow = 0.45;
+  private linePulse = 0.5;
   private hazardLine = 0;
   /** First and last tile of each long solid that are in place this frame. */
   private lo = new Int32Array(0);
@@ -186,6 +199,9 @@ export class WorldRenderer {
     this.groundFill = groundFill; this.accent = accent; this.accentSoft = accentSoft;
     this.blockFill = blockFill; this.slabFill = slabFill; this.glow = glow;
     this.signal = pack(p.accent2); this.hazardLine = hazard;
+    const level = v.intensity ?? 0.4;
+    this.lineGlow = 0.29 + 0.4 * level;
+    this.linePulse = 0.3 + 0.5 * level;
 
     const held = st.loaded;
     const objs = L.objs;
@@ -215,6 +231,11 @@ export class WorldRenderer {
     if (L.dynamic) this.faces(r, st, n, v);
 
     // Beat ruler along the ground: the level's rhythm made visible.
+    const sweep = this.detail === 0 ? -1 : v.sweep ?? -1;
+    const sweepAt = sweep < 0 ? -1 : v.focus - 2 + sweep * (v.right - v.focus + 6);
+    const sweepLeft = sweep < 0 ? 0 : 1 - sweep * sweep;
+    const snare = this.detail === 0 ? 0 : v.snare ?? 0;
+    const rise = this.detail === 0 ? 0 : v.rise ?? 0;
     for (let ci = 0; ci < n; ci++) {
       const ticks = held[ci].ticks;
       for (let i = 0; i < ticks.n; i++) {
@@ -225,9 +246,12 @@ export class WorldRenderer {
         const bar = k % 8 === 0;
         const whole = k % 2 === 0;
         const near = Math.max(0, 1 - Math.abs(k / 2 - v.beat) * 1.4);
-        const a = (whole ? (bar ? 0.75 : 0.42) : 0.16) + near * 0.5;
-        const hh = bar ? 0.26 : whole ? 0.15 : 0.07;
-        put(r, Shape.Box, x, -0.2 - hh, 0.03, hh, 0, pack(p.accent, Math.min(1, a)), accent, 0, 0.2, near * 0.6);
+        // A new section of the song runs out along the ruler from the player as a front of light; the half beats
+        // answer the snare as the track line answers the kick; through a riser every mark stands taller.
+        const front = sweepAt < 0 ? 0 : Math.max(0, 1 - Math.abs(x - sweepAt) / 2.5) * sweepLeft;
+        const a = (whole ? (bar ? 0.75 : 0.42) : 0.16 + snare * 0.35) + near * 0.5 + front * 0.6;
+        const hh = (bar ? 0.26 : whole ? 0.15 : 0.07) * (1 + rise * 0.7 + front * 0.8);
+        put(r, Shape.Box, x, -0.2 - hh, 0.03, hh, 0, pack(p.accent, Math.min(1, a)), accent, 0, 0.2, Math.min(1, near * 0.6 + front * 0.7));
       }
     }
 
@@ -245,7 +269,26 @@ export class WorldRenderer {
           if (o.dyn) {
             // Where its travel or its channel has put it; not drawn while it is not part of the track.
             this.where(o, v);
-            if (!plc.there) continue;
+            if (!plc.there) {
+              // Danger that is about to be there is shown before it can hurt: its outline, in the colour of
+              // danger, growing to full size over the last `WARN_BEATS`. Nothing is shown of one whose time is
+              // not known, or that has been and gone.
+              const k = plc.t < 1 ? this.near(o, v) : 0;
+              if (k > 0) {
+                put(r, Shape.Tri, o.x + plc.dx, o.y + plc.dy - (o.sub === 1 ? -1 : 1) * (1 - k) * (o.h / 2 - 0.03), 0.44 * (0.4 + 0.6 * k), (o.h / 2 - 0.03) * k,
+                  o.sub === 1 ? Math.PI : 0, 0, fade(hazard, 0.35 + 0.65 * k), 0.07, 0, 0.2 + k * 0.4, 0.03);
+              }
+              continue;
+            }
+            if (plc.t < 1 && (o.tx !== 0 || o.ty !== 0)) {
+              // Danger about to move: where it will be, from `WARN_BEATS` before it starts until it is there.
+              const k = this.near(o, v);
+              if (k > 0) {
+                const e = plc.t * plc.t * (3 - 2 * plc.t);
+                put(r, Shape.Tri, o.x + plc.dx + o.tx * (1 - e), o.y + plc.dy + o.ty * (1 - e), 0.44, o.h / 2 - 0.03, o.sub === 1 ? Math.PI : 0,
+                  0, fade(hazard, (0.35 + 0.5 * k) * (1 - e * e)), 0.07, 0, 0.2 + k * 0.4, 0.03);
+              }
+            }
             pen[PY] += plc.dy;
             put(r, Shape.Tri, o.x + plc.dx, o.y, 0.44, o.h / 2 - 0.03, (o.sub === 1 ? Math.PI : 0) + pen[PROT],
               hazardFill, hazard, 0.07, 0.3, 0.32 + pulse * 0.25, 0.03);
@@ -343,6 +386,12 @@ export class WorldRenderer {
         const lo = Math.max(0, Math.min(count - 1, Math.floor((from - o.x0) / TILE)));
         const hi = Math.min(count - 1, Math.floor((to - o.x0) / TILE));
         this.lo[o.id] = lo; this.hi[o.id] = hi;
+        // Ahead of where the track has been built the ground is not drawn yet, but where it will be is: a faint
+        // line at track height, broken where the pits are. A gap is seen before the ground around it arrives.
+        if (part === FLOOR_LINE && o.x1 > st.G && st.G < v.right + 1) {
+          const a = Math.max(o.x0, st.G), b = Math.min(o.x1, v.right + 1);
+          if (b > a) r.shape(Shape.Box, (a + b) / 2, -0.03, (b - a) / 2, 0.03, 0, this.accentSoft, 0, 0, 0, 0, 0.6);
+        }
         if (hi < lo || tileRight(o, lo, count) < from) { this.lo[o.id] = count; this.hi[o.id] = hi < lo ? hi : count; continue; }
         this.solid(r, o, tileLeft(o, lo), tileRight(o, hi, count), 0);
       }
@@ -388,6 +437,13 @@ export class WorldRenderer {
   }
 
   /** Fills `plc` with where a dynamic piece is now. */
+  /** How close a piece that is not there yet is to arriving, 0..1 (see `arrival`). */
+  private near(o: Obj, v: WorldView): number {
+    if (o.chan < 0) return 0;
+    const at = v.fired ? v.fired[o.chan] : -1;
+    return arrival(o, v.beat, v.level.channels[o.chan].beat, at < 0 ? -1 : at * (v.dB ?? 0));
+  }
+
   private where(o: Obj, v: WorldView): void {
     const at = o.chan >= 0 && v.fired ? v.fired[o.chan] : -1;
     placeOf(o, v.beat, at < 0 ? -1 : at * (v.dB ?? 0), plc);
@@ -420,9 +476,24 @@ export class WorldRenderer {
           put(r, Shape.Box, cx, cy - a - hh, 0.22, 0.03, 0, stop, 0, 0, 0, 0, 0.02);
         }
       }
+      if (plc.there && plc.t < 1 && (o.tx !== 0 || o.ty !== 0)) {
+        // About to move, or moving: the outline of where it will come to rest, from `WARN_BEATS` before it starts
+        // until it is there. A way that is about to close, or a step that is about to rise, is seen first.
+        const k = this.near(o, v);
+        if (k > 0) {
+          const e = plc.t * plc.t * (3 - 2 * plc.t);
+          put(r, Shape.Box, cx + plc.dx + o.tx * (1 - e), cy + plc.dy + o.ty * (1 - e), hw, hh, 0, 0,
+            fade(this.signal, (0.25 + v.pulse * 0.25 + k * 0.3) * (1 - e)), 0.05, 0, k * 0.4 * (1 - e), 0.1);
+        }
+      }
       if (!plc.there && plc.t < 1) {
-        // Not there yet: the outline of where it will be, breathing with the beat.
-        put(r, Shape.Box, cx + plc.dx, cy + plc.dy, hw, hh, 0, 0, fade(this.signal, 0.3 + v.pulse * 0.25), 0.04, 0, 0, 0.1);
+        // Not there yet: the outline of where it will be, breathing with the beat. When it is known when it will
+        // arrive (it is on a timer, or what fires it has been touched) the outline says so: it firms up and fills
+        // from the middle over the last `WARN_BEATS`, and is whole at the moment the piece is solid.
+        const k = this.near(o, v);
+        put(r, Shape.Box, cx + plc.dx, cy + plc.dy, hw, hh, 0, k > 0 ? fade(this.signal, 0.22 * k) : 0,
+          fade(this.signal, 0.3 + v.pulse * 0.25 + k * 0.45), 0.04 + 0.03 * k, 0, k * 0.5, 0.1);
+        if (k > 0 && k < 1) put(r, Shape.Box, cx + plc.dx, cy + plc.dy, hw * k, hh * k, 0, fade(this.signal, 0.3), 0, 0, 0, 0, 0.1);
       }
       return;
     }
@@ -478,14 +549,16 @@ export class WorldRenderer {
   private zone(r: Renderer, o: Obj, v: WorldView): void {
     const c = zoneColor(o.sub, o.v);
     const hw = o.w / 2, hh = o.h / 2;
-    put(r, Shape.Box, o.x, o.y, hw, hh, 0, pack(c, 0.07), pack(c, 0.55), 0.04, 0, 0, 0.25);
+    // The zone that has hold of the player says so: fuller, and its edge lit.
+    const inside = v.zone === o.id;
+    put(r, Shape.Box, o.x, o.y, hw, hh, 0, pack(c, inside ? 0.13 : 0.07), pack(c, inside ? 0.85 : 0.55), 0.04, 0, inside ? 0.25 + v.pulse * 0.2 : 0, 0.25);
     // Light gravity and a push up drift upwards; heavy gravity and a push down, downwards. Light and heavy differ in pace.
     const up = o.sub === Zone.Gravity ? o.v >= 1 : o.v >= 0;
     const pace = o.sub === Zone.Gravity ? (o.v >= 1 ? 0.25 : 1) : 0.5;
     const gap = 2;
     const rows = Math.max(1, Math.floor(o.h / gap));
     const drift = this.detail === 0 ? 0.5 : ((v.beat * pace) % 1 + 1) % 1;
-    const fill = pack(c, 0.5);
+    const fill = pack(c, inside ? 0.8 : 0.5);
     const first = Math.max(0, Math.floor((pen[PL] - o.x0) / gap - 0.5));
     const cols = Math.floor(o.w / gap);
     for (let k = first; k < cols; k++) {
@@ -533,7 +606,9 @@ export class WorldRenderer {
         put(r, Shape.Floor, x, o.y, hw, hh, rot, this.groundFill, this.accent);
       } else {
         put(r, Shape.Fade, x, -1.3, hw, 1.3, rot, this.accentSoft, 0, 0, 0, 0, 1.6);
-        put(r, Shape.Box, x, -0.035, hw, 0.035, rot, this.accent, this.accent, 0, 0.55, 0.45 + this.view.pulse * 0.5);
+        // The track line is the brightest steady thing in the world: it burns low in a quiet part of the song
+        // and high in a loud one, and answers the kick more the more is going on.
+        put(r, Shape.Box, x, -0.035, hw, 0.035, rot, this.accent, this.accent, 0, 0.55, this.lineGlow + this.view.pulse * this.linePulse);
       }
     } else if (o.style === Style.Slab) {
       put(r, Shape.Box + Lit, x, o.y, hw, hh, rot, this.slabFill, this.accent, 0.07, 0.4, this.glow + 0.1, 0.12);

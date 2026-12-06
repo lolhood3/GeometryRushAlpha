@@ -132,6 +132,32 @@ export function placeOf(o: Obj, beat: number, firedBeat: number, out: Place): vo
   out.dx = dx; out.dy = dy; out.there = there; out.t = t;
 }
 
+/** How many beats before a piece arrives the track starts to say so. */
+export const WARN_BEATS = 2;
+
+/** True for a piece whose answer to its channel changes where the track is solid or dangerous: it appears, or it moves. */
+export function announced(o: Obj): boolean {
+  return o.chan >= 0 && ((o.react & React.Appear) !== 0 || o.tx !== 0 || o.ty !== 0);
+}
+
+/**
+ * How close a piece is to answering its channel: 0 while nothing says when it will, climbing to 1 at the moment it
+ * does (it appears, or starts to move). `channelBeat` is the beat its channel fires at by itself (-1 for one fired
+ * by touch) and `firedBeat` the beat it did fire at in this attempt (-1 not yet), as for `placeOf`.
+ *
+ * A piece on a timer is announced `WARN_BEATS` ahead whatever the player does. One fired by touch cannot be
+ * announced before it is touched (what fires it is the announcement); after that, a delay it was given is counted
+ * down the same way. A piece that only breaks has nothing to announce (it shakes while its time runs): 0.
+ */
+export function arrival(o: Obj, beat: number, channelBeat: number, firedBeat: number): number {
+  if (!announced(o)) return 0;
+  const from = firedBeat >= 0 ? firedBeat : channelBeat;
+  if (from < 0) return 0;
+  const left = from + o.after - beat;
+  if (left <= 0) return 1;
+  return left >= WARN_BEATS ? 0 : 1 - left / WARN_BEATS;
+}
+
 export interface SpeedSeg {
   beat: number;
   x: number;

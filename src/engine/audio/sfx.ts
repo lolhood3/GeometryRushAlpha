@@ -4,7 +4,7 @@ import { midiHz } from './synth.ts';
 export type SfxName =
   | 'jump' | 'land' | 'orb' | 'orbGravity' | 'pad' | 'padGravity' | 'gate' | 'speedUp' | 'speedDown'
   | 'shard' | 'death' | 'win' | 'checkpoint' | 'sync'
-  | 'trigger' | 'crack' | 'break' | 'zoneIn' | 'zoneOut' | 'bump'
+  | 'trigger' | 'crack' | 'break' | 'zoneIn' | 'zoneOut' | 'bump' | 'warn'
   | 'hover' | 'click' | 'back' | 'toggle' | 'unlock' | 'deny' | 'start' | 'tick' | 'go' | 'equip';
 
 /**
@@ -21,6 +21,40 @@ export class Sfx {
 
   constructor(audio: AudioEngine) {
     this.audio = audio;
+  }
+
+  private airGain: GainNode | null = null;
+  private airFilter: BiquadFilterNode | null = null;
+
+  /**
+   * The air of a zone, for as long as the player is in it: 1 a high, thin air (light gravity, a push up), 2 a low
+   * one (heavy gravity, a push down), 0 none. One source for the whole session, faded in and out; quiet enough to
+   * sit under the music (about a third of the level of entering the zone).
+   */
+  air(kind: number): void {
+    const a = this.audio;
+    const ctx = a.ctx;
+    if (!ctx) return;
+    if (kind !== 0 && !a.running) return;
+    const t = ctx.currentTime;
+    if (!this.airGain) {
+      if (kind === 0) return;
+      const src = ctx.createBufferSource();
+      src.buffer = a.noise;
+      src.loop = true;
+      const f = ctx.createBiquadFilter();
+      f.type = 'bandpass';
+      f.Q.value = 1.4;
+      const g = ctx.createGain();
+      g.gain.value = 0;
+      src.connect(f).connect(g).connect(a.sfx);
+      src.start(t);
+      this.airFilter = f; this.airGain = g;
+    }
+    const g = this.airGain.gain;
+    g.cancelScheduledValues(t);
+    g.setTargetAtTime(kind === 0 ? 0 : kind === 1 ? 0.05 : 0.07, t, kind === 0 ? 0.06 : 0.12);
+    if (kind !== 0) this.airFilter!.frequency.setTargetAtTime(kind === 1 ? 1500 : 320, t, 0.05);
   }
 
   private tone(
@@ -164,6 +198,12 @@ export class Sfx {
       case 'zoneIn':
         this.tone('sine', arg ? 300 : 520, arg ? 520 : 300, 0.2, 0.05, { attack: 0.03 });
         this.noise(0.2, 0.03, 'bandpass', arg ? 900 : 2400, arg ? 2400 : 900, 0, 4);
+        break;
+      case 'warn':
+        // Something is about to be there: a dry tick, the second one a fourth higher, and well above the
+        // tick of the count-in before a run. Short and thin, so that two
+        // of them a beat apart are a count-in and not a tune.
+        this.tone('triangle', arg ? 1976 : 1480, arg ? 1976 : 1480, 0.04, 0.05);
         break;
       case 'zoneOut':
         // Measured at a peak of 0.004 as first written (`npm run sounds`): a quarter of the quietest sound the game

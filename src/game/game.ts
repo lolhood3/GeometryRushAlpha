@@ -19,13 +19,14 @@ import { levelSignature, MAX_GHOST_TOGGLES, type Ghost } from './progression/gho
 import { encodeRun, runRef, runSignature, type RunCheck } from './replay/code.ts';
 import { daily } from './levels/daily.ts';
 import type { ProfileStore, RunOutcome } from './progression/store.ts';
-import { Camera } from './render/camera.ts';
+import { type CameraCue, Camera } from './render/camera.ts';
+import { type Mood, moodAt, newMood, songMap } from './world/mood.ts';
 import { Fx } from './render/fx.ts';
 import { drawPlayer, resolveLook, TrailRibbon, type Look, type PlayerPose } from './render/player.ts';
 import { ThemeTrack } from './render/theme.ts';
 import { gateColor, orbColor, padColor, WorldRenderer, zoneColor, type WorldView } from './render/world.ts';
-import { CELLS_PER_BEAT, Ev, Gate, HALF, Kind, MINI_HALF, Mode, React, TICK_RATE } from './sim/constants.ts';
-import { placeOf, xAtBeat, type Level, type Place } from './sim/level.ts';
+import { CELLS_PER_BEAT, Ev, Gate, HALF, Kind, MINI_HALF, Mode, React, TICK_RATE, Zone } from './sim/constants.ts';
+import { WARN_BEATS, announced, placeOf, xAtBeat, type Level, type Place } from './sim/level.ts';
 import { Sim, type Snapshot } from './sim/sim.ts';
 
 /** `replay` is the best run being played back from the results screen: nobody is at the controls and nothing is recorded. */
@@ -264,6 +265,16 @@ export class Game {
   private readonly budget = new RenderBudget(SCALES.length);
   private dustAcc = 0;
   private moteAcc = 0;
+  /** What the music is doing at the beat being drawn (3.0): worked out from the song, never measured. */
+  private readonly mood: Mood = newMood();
+  /** The section of the song the last frame was in, to tell when one begins. -1 before the first frame of an attempt. */
+  private moodSection = -1;
+  /** What the camera is told about the run. One object, refilled each frame. */
+  private readonly cue: CameraCue = { speed: 1, carry: 0, motion: true };
+  /** The zone the hum in the air belongs to (0 none, 1 light or rising, 2 heavy or falling). */
+  private airKind = 0;
+  /** The beat up to which arrivals have been counted in by ear. */
+  private warnBeat = 0;
   private fireAcc = 0;
 
   constructor(canvas: HTMLCanvasElement, store: ProfileStore) {
@@ -1103,6 +1114,8 @@ export class Game {
   // ── Events → feedback ────────────────────────────────────────────────────
 
   private handleEvents(s: Sim, audible: boolean): void {
+    if (audible && s.level.dynamic && s.beat > this.warnBeat && s.beat - this.warnBeat < 1 && !s.dead) this.warn(s, this.warnBeat, s.beat);
+    this.warnBeat = s.beat;
     const ev = s.events;
     if (ev.length === 0) return;
     const pal = this.theme.current;
@@ -1129,6 +1142,8 @@ export class Game {
           this.fx.land(e.x, e.y, grav, look.primary, Math.min(1, e.a / 160));
           if (e.twin) break;
           this.kick(-0.2);
+          // A hard landing is felt: the picture gives a little the way the player came down.
+          if (e.a > 110 && this.settings.shake) this.camera.kick(-grav, Math.min(1, (e.a - 110) / 120) * 0.7 + 0.2);
           if (audible && e.a > 60) this.sfx.play('land');
           break;
         case Ev.Orb: {
@@ -1208,7 +1223,7 @@ export class Game {
           const x0 = o.cx0 + PLACE.dx, x1 = o.cx1 + PLACE.dx;
           this.fx.debris(x0, x1, o.cy0 + PLACE.dy, o.cy1 + PLACE.dy, o.kind === Kind.Spike ? pal.hazard : pal.accent);
           const near = e.x > x0 - 6 && e.x < x1 + 6;
-          if (near && this.settings.shake && !this.settings.reducedMotion) this.camera.shake(0.1);
+          if (near && this.settings.shake && !this.settings.reducedMotion) { this.camera.shake(0.1); this.camera.kick(-1, 0.5); }
           if (audible && near) this.sfx.play('break');
           break;
         }
@@ -1229,6 +1244,7 @@ export class Game {
           this.fx.bump(e.x, e.y + (above ? half : -half), above ? -1 : 1, look.primary, strength);
           if (e.twin) break;
           this.kick(above ? 0.12 * strength : -0.12 * strength);
+          if (strength > 0.3 && this.settings.shake) this.camera.kick(above ? 1 : -1, strength * 0.5);
           if (audible && strength > 0.3) this.sfx.play('bump', strength);
           break;
         }
@@ -1251,6 +1267,67 @@ export class Game {
   }
 
   /** Squash-and-stretch impulse (positive stretches vertically). */
+  /**
+   * How fast the player is being carried up or down, in cells per beat: by the platform under it, or by the draught
+   * it is in. The camera leans that way.
+   */
+  private carried(s: Sim): number {
+    if (s.ride >= 0) {
+      const o = s.level.objs[s.ride];
+      if (o.my === 0 && o.ty === 0) return 0;
+      const at = o.chan >= 0 && s.fired[o.chan] >= 0 ? s.fired[o.chan] * s.dB : -1;
+      placeOf(o, s.beat, at, PLACE);
+      const y = PLACE.dy;
+      placeOf(o, s.beat + 0.05, at, PLACE);
+      return (PLACE.dy - y) / 0.05;
+    }
+    if (s.zone >= 0) {
+      const z = s.level.objs[s.zone];
+      if (z.sub === Zone.Lift) return z.v > 0 ? 5 : -5;
+    }
+    return 0;
+  }
+
+  /**
+   * The hum of the zone the player is in: a higher air for what lightens or lifts, a lower one for what weighs
+   * down, and none outside (or while nothing is running).
+   */
+  private air(s: Sim | null): void {
+    let kind = 0;
+    if (s && s.zone >= 0) {
+      const z = s.level.objs[s.zone];
+      kind = (z.sub === Zone.Gravity ? z.v >= 1 : z.v >= 0) ? 1 : 2;
+    }
+    if (kind === this.airKind) return;
+    this.airKind = kind;
+    this.sfx.air(kind);
+  }
+
+  /**
+   * What is about to change says so by ear as well: one tick on each of the last `WARN_BEATS` beats before a piece
+   * on a timer, or one already set off, appears or starts to move; the second tick is higher. Called once a step
+   * with the beat before and after it.
+   */
+  private warn(s: Sim, b0: number, b1: number): void {
+    const L = s.level;
+    for (let c = 0; c < L.channels.length; c++) {
+      const ch = L.channels[c];
+      const from = s.fired[c] >= 0 ? s.fired[c] * s.dB : ch.beat;
+      if (from < 0) continue;
+      for (let k = 0; k < ch.members.length; k++) {
+        const m = L.objs[ch.members[k]];
+        if (!announced(m)) continue;
+        const at = from + m.after;
+        if (at - WARN_BEATS > b1 || at <= b0) continue;
+        if (Math.abs((m.cx0 + m.cx1) / 2 - s.x) > 14) continue;
+        for (let n = WARN_BEATS; n >= 1; n--) {
+          const t = at - n;
+          if (t > b0 && t <= b1 && t > from) { this.sfx.play('warn', WARN_BEATS - n); return; }
+        }
+      }
+    }
+  }
+
   private kick(v: number): void {
     if (this.settings.reducedMotion) return;
     this.stretch = 1 + v;
@@ -1295,6 +1372,11 @@ export class Game {
       }
     }
     const pulse = this.settings.reducedMotion ? this.beatInfo.pulse * 0.25 : this.beatInfo.pulse;
+    // What the music is doing at this beat, from the song as written. On the menu the world idles.
+    const mood = this.mood;
+    if (play) moodAt(songMap(this.song), beat, mood);
+    else { mood.intensity = this.beatInfo.energy; mood.rise = 0; mood.snare = 0; mood.sweep = -1; mood.drop = false; mood.section = 0; }
+    this.air(play && (this.state.phase === 'running' || this.state.phase === 'replay') && !s.dead && !s.won ? s : null);
 
     // Player pose.
     let lerp = 0;
@@ -1347,7 +1429,15 @@ export class Game {
       this.flash = Math.max(0, this.flash - dt * 2.4);
       this.ambient(s, pose, dt, running && !s.dead);
       this.particles.update(dt);
-      this.camera.follow(s.won ? this.wonX : pose.x, focusY, dt);
+      const cue = this.cue;
+      const live = play && moving && !s.dead && !s.won;
+      cue.motion = live && !this.settings.reducedMotion;
+      cue.speed = s.speed;
+      cue.carry = live ? this.carried(s) : 0;
+      // A section of the song lands: the view opens for a moment, wider for a drop.
+      if (live && this.moodSection >= 0 && mood.section !== this.moodSection && cue.motion) this.camera.breathe(mood.drop ? 1 : 0.5);
+      this.moodSection = live ? mood.section : -1;
+      this.camera.follow(s.won ? this.wonX : pose.x, focusY, dt, false, cue);
       if (!s.dead && this.playerAlpha > 0) {
         this.trail.push(pose.x, pose.y);
         if (s.dual) this.twinTrail.push(twin.x, twin.y);
@@ -1421,10 +1511,12 @@ export class Game {
     const cam = this.camera;
     const pal = this.theme.current;
     const density = this.particles.density;
-    this.moteAcc += dt * 7 * density;
+    // Dust in the air: more of it the more the music is doing, and it is drawn upwards through a riser.
+    const mood = this.mood;
+    this.moteAcc += dt * 7 * density * (0.45 + 1.4 * mood.intensity);
     while (this.moteAcc > 1) {
       this.moteAcc -= 1;
-      this.fx.mote(cam.right + Math.random() * 3, 0.4 + Math.random() * (cam.viewH * 0.8), pal.accent2);
+      this.fx.mote(cam.right + Math.random() * 3, 0.4 + Math.random() * (cam.viewH * 0.8), pal.accent2, mood.rise * 1.6);
     }
     if (!moving) return;
     const vx = (CELLS_PER_BEAT * s.speed) / s.level.beatDur;
@@ -1453,7 +1545,9 @@ export class Game {
     const bg = this.bg;
     bg.time = this.time;
     bg.pulse = pulse;
-    bg.energy = this.beatInfo.energy;
+    // The sky follows the music's level: it swells through a riser and is at its fullest as a drop lands.
+    const mood = this.mood;
+    bg.energy = Math.min(1, mood.intensity * (1 + 0.3 * mood.rise) + (mood.drop && mood.sweep >= 0 ? 0.15 * (1 - mood.sweep) : 0));
     bg.horizon = cam.horizonPx;
     bg.scroll = cam.x * cam.scale;
     // The skyline and stars follow the quality the player chose and nothing else. They fill the screen, so taking
@@ -1470,6 +1564,7 @@ export class Game {
       left: cam.left, right: cam.right, palette: pal,
       focus: s.won ? this.wonX : this.pose.x, still: !this.settings.worldStreaming, detail: this.streamDetail(),
       fired: s.fired, dB: s.dB,
+      intensity: mood.intensity, rise: mood.rise, snare: mood.snare, sweep: mood.sweep, zone: s.dead ? -1 : s.zone,
     };
     this.world.draw(r, view);
 

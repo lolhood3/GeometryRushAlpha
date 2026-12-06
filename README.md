@@ -74,6 +74,10 @@ the rearranged reference run clears it with all shards and the solver clears
 it inside the track's timing budget. The remix has its own record in the save
 (`daily`), gives no stars or shards, and counts a streak of days cleared.
 
+A channel or a moving piece that reaches across the join between two parts
+binds them: they move as one (`remixBonds`). `npm run level -- check <file>`
+says how many joins a track leaves free. The 2.6 tracks bind nothing.
+
 ## Install and offline play
 
 `npm run build` writes `dist/sw.js` from the template in `src/pwa/sw.js`, filled in with the
@@ -265,6 +269,54 @@ follow.
 `levels/lab.json` is a test bench with one section for each of these. It is
 not one of the tracks: open
 `http://localhost:5173/?level=/levels/lab.json` in a development build.
+
+## The world, the camera and the music (3.0, in progress)
+
+Nothing here keeps time by itself. `src/game/world/mood.ts` works out from
+the song as written, per sixteenth note, how much is going on, where the
+risers climb, where the snare falls and where the sections begin;
+`moodAt(map, beat)` gives the same answer for the same beat every time. The
+track line, the sky, the ruler along the ground and the dust in the air
+follow it.
+
+What is about to change the track is announced two beats (`WARN_BEATS`)
+ahead: the outline of a piece that will appear, or of where a moving piece
+will come to rest, and a tick on each of the two beats (`arrival` in
+`src/game/sim/level.ts`). Ground that has not been built yet is drawn as a
+faint line, broken at the pits.
+
+The camera (`src/game/render/camera.ts`) sits further back at speed, leans
+the way a lift or a draught carries the player, gives a little on an impact
+and opens for a moment when a section lands. The amounts are the constants
+at the top of that file. One rule, tested frame by frame in
+`tests/living-world.test.ts`: the player never sees less of the track ahead
+than in 2.6. Reduced motion turns all of it off.
+
+## Checking that every device plays the same run
+
+Add `?selftest` to the address of any build (also the installed one). The
+game plays the reference run of every track three times without drawing and
+compares position, velocity and every event, bit for bit, with the numbers of
+the development machine (`src/game/dev/digests.ts`). Each line reads `same`,
+`DIFFERENT` or `UNSTEADY`. A ghost or a run code made on one device replays
+on another only where every line is `same`.
+
+When a track or the simulation is changed on purpose, `npm test` fails in
+`tests/determinism.test.ts` and prints the lines to put in `digests.ts`.
+
+## Checking the sounds
+
+```
+npm run sounds                      # measure every effect
+npm run sounds -- --out sound-check # also write a WAV of each, to listen to
+npm run sounds -- --only warn,air
+```
+
+Every effect is rendered through the game's own code in a browser's offline
+audio context and measured: it is not silent, does not clip, starts at once,
+dies away, and the pairs a player must tell apart by ear differ. It needs a
+Chrome (`CHROME_PATH`). It cannot tell whether a sound is pleasant: that
+takes ears.
 
 ## Visual checks
 

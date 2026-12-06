@@ -3,7 +3,7 @@ import { getSong, registerSong } from '../music/songs.ts';
 import type { Level } from '../sim/level.ts';
 import { dateKey, dayNumber } from './calendar.ts';
 import { DAILY_ID, LEVEL_IDS, getLevel, registerLevel } from './index.ts';
-import { entriesOf, isRemixOrder, partsOf, remixLevel, remixReplay, remixSong, type Part } from './remix.ts';
+import { entriesOf, isRemixOrder, partsOf, remixBonds, remixLevel, remixReplay, remixSong, type Part } from './remix.ts';
 import { REMIXES } from './remixes.ts';
 import { REPLAYS } from './replays.ts';
 
@@ -65,7 +65,7 @@ export function buildDaily(key: string): Daily {
   const src = getLevel(plan.source);
   const srcSong = getSong(src.meta.song);
   const parts = partsOf(src, srcSong);
-  if (!isRemixOrder(plan.order, parts.length)) throw new Error(`daily ${key}: stored order does not fit ${plan.source}`);
+  if (!isRemixOrder(plan.order, parts.length, remixBonds(src, parts))) throw new Error(`daily ${key}: stored order does not fit ${plan.source}`);
   const entries = entriesOf(src, REPLAYS[plan.source], parts);
   const level = remixLevel(src, parts, entries, plan.order, {
     ...src.meta, id: DAILY_ID, index: -1, name: 'Daily Remix', tagline: `${src.meta.name}, rearranged.`, song: DAILY_ID, stars: 0,

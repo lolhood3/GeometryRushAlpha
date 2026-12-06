@@ -172,9 +172,9 @@ export class Fx {
   }
 
   /** Slow drifting light motes that give the air some depth. */
-  mote(x: number, y: number, c: RGB): void {
+  mote(x: number, y: number, c: RGB, up = 0): void {
     this.p.emit({
-      x, y, vx: -0.3 - rnd() * 0.9, vy: (rnd() - 0.5) * 0.4, life: 3 + rnd() * 3, size: 0.05 + rnd() * 0.1,
+      x, y, vx: -0.3 - rnd() * 0.9, vy: (rnd() - 0.5) * 0.4 + up, life: 3 + rnd() * 3, size: 0.05 + rnd() * 0.1,
       r: c[0], g: c[1], b: c[2], shape: PShape.Blob, alpha: 0.35 + rnd() * 0.4,
     });
   }

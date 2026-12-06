@@ -39,14 +39,15 @@ if (!chrome) { console.error('No Chrome or Chromium found. Set CHROME_PATH.'); p
 // The names come from the source itself, so a sound added there is checked here without anyone remembering to.
 const source = readFileSync(new URL('../src/engine/audio/sfx.ts', import.meta.url), 'utf8');
 const names = [...source.slice(source.indexOf('play(name: SfxName')).matchAll(/case '([a-zA-Z]+)':/g)].map((m) => m[1]);
+names.push('air'); // not a one-shot: `Sfx.air`, held while the player is in a zone
 /** Sounds that take a number, and the values worth hearing. */
-const ARGS = { zoneIn: [0, 1], bump: [0.3, 1], orb: [0, 3], shard: [0, 2], toggle: [0, 1], speedUp: [0], tick: [0] };
+const ARGS = { warn: [0, 1], air: [1, 2], zoneIn: [0, 1], bump: [0.3, 1], orb: [0, 3], shard: [0, 2], toggle: [0, 1], speedUp: [0], tick: [0] };
 /** The quietest a sound may peak at the effects bus, in any of its takes. See the header. */
 const QUIET = 0.006;
 /** Written to begin late or to be more than one note. */
-const SLOW_START = new Set(['win', 'unlock', 'start', 'go', 'equip', 'checkpoint']);
+const SLOW_START = new Set(['win', 'unlock', 'start', 'go', 'equip', 'checkpoint', 'air']);
 /** Pairs a player must be able to tell apart without looking. */
-const APART = [['land', 'crack'], ['crack', 'break'], ['zoneIn:0', 'zoneOut'], ['zoneIn:0', 'zoneIn:1'], ['trigger', 'shard:0'], ['trigger', 'checkpoint'], ['break', 'death']];
+const APART = [['land', 'crack'], ['crack', 'break'], ['zoneIn:0', 'zoneOut'], ['zoneIn:0', 'zoneIn:1'], ['trigger', 'shard:0'], ['trigger', 'checkpoint'], ['break', 'death'], ['warn:0', 'warn:1'], ['warn:0', 'tick'], ['air:1', 'air:2']];
 
 const { createServer } = await import('vite');
 const server = await createServer({ server: { host: '127.0.0.1', port: 0, strictPort: false }, cacheDir: 'node_modules/.vite-sounds', logLevel: 'error', clearScreen: false });
@@ -86,7 +87,13 @@ try {
       for (let i = 0; i < ch.length; i++) { seed ^= seed << 13; seed ^= seed >>> 17; seed ^= seed << 5; ch[i] = ((seed >>> 0) / 4294967296) * 2 - 1; }
       const sfx = new Sfx({ ctx, sfx: bus, noise, running: true });
       let error = '';
-      try { sfx.play(c.name, c.arg); } catch (e) { error = String(e.message ?? e); }
+      try {
+        if (c.name === 'air') {
+          // The air of a zone lasts as long as the player is in it: here, 0.6 s, as a short zone at normal speed.
+          sfx.air(c.arg);
+          void ctx.suspend(0.6).then(() => { sfx.air(0); void ctx.resume(); });
+        } else sfx.play(c.name, c.arg);
+      } catch (e) { error = String(e.message ?? e); }
       const buf = (await ctx.startRendering()).getChannelData(0);
       // Loudness in 10 ms windows, and how often the wave crosses zero in each (a rough measure of brightness).
       const W = RATE / 100;

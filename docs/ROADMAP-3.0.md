@@ -80,7 +80,7 @@ replays, practice checkpoints and the solver keep working.
   snapshot round trip), and a short development track played in the browser.
 - Existing tracks must be bit-identical in behaviour until M5 replaces them.
 
-### M3 — Living world, camera, audio reactions
+### M3 — Living world, camera, audio reactions — done (see "M3 report")
 - Environment layers: animated background structures, wind-driven particles,
   energy fields; each tied to a gameplay or musical event, none decorative only.
 - Environmental state transitions at song sections.
@@ -134,6 +134,13 @@ proposed to the owner at the end of this milestone**, not before.
   3. a **performance report** of everything measurable here, saying plainly
      which figures come from the software renderer.
   3.0 is not released on sandbox results alone.
+- **Determinism on the devices** (concern 3 of 2026-12-06): the checklist
+  includes opening the testing build with `?selftest` on the Chromebook and
+  the phone, in each browser used there. Every line must read `same`.
+- **Sounds by ear** (concern 5): the checklist includes playing the lab and
+  every track with sound on, on the Chromebook's speakers and on the phone,
+  against the list in "Engineering concerns" below. Until then no sound of
+  3.0 counts as heard.
 
 ### M8 — Release
 Version 3.0.0, release notes, full visual run at three sizes, pull request.
@@ -150,6 +157,8 @@ Version 3.0.0, release notes, full visual run at three sizes, pull request.
 8. Measurements before and after for each drawing change; no claim without one.
 9. Real-device checklist completed on the Acer Chromebook and a phone.
 10. `tsc`, all tests, build and the full visual run pass.
+11. `?selftest` reads `same` on every line on the Acer Chromebook and the phone (M7).
+12. Every sound of 3.0 has been heard on real speakers, and `npm run sounds` passes (M7).
 
 ## Reusable systems found in M0
 
@@ -416,3 +425,169 @@ Two things did change and are stated here rather than hidden:
 5. **Regression pass before M2.** Done; see "Regression pass after M1".
 6. **Version and workflow.** 2.6.0 until the release; same branch; no pull
    request until the release.
+
+## Engineering concerns (owner, 2026-12-06)
+
+Raised after M2 and dealt with before M3's features were written. Each is a
+tracked item: what was done, what stands open, and the milestone it belongs to.
+
+| # | Concern | State | Open, and where |
+|---|---------|-------|-----------------|
+| 1 | Solver: platform and zone state missing from its state key | Done | `dev/verify.ts` is still not aware of dynamics: M5, before the first track uses them |
+| 2 | Daily Remix: the channel restriction | Done | Bound joins reduce the orders a track has; watch the count per track in M5 |
+| 3 | Ghost and replay determinism across attempts and devices | Done here; **devices open** | `?selftest` on the Chromebook and phone: M7 (release criterion 11) |
+| 4 | Route strip: zones and moving pieces | Done | The sixth track's card: M6 |
+| 5 | Sounds never heard | Measured; **hearing open** | Listening on real speakers: M7 (release criterion 12) |
+
+**1. Solver.** The search key left out what only tracks with moving things
+have: the platform a body stands on, the zone it is in, and the step at which
+each channel fired. Two states that differed only in those were taken for the
+same and one of them dropped. That could not make the solver accept a track
+that cannot be cleared (every run it returns is replayed through the real
+simulation), but it could make it give up on one that can. The key now
+includes them (`dynamicKey` in `src/game/dev/solver.ts`), only for tracks
+with dynamics: the five 2.6 tracks are searched exactly as before.
+`tests/solver-dynamics.test.ts` (15 tests): a lift over a pit, a platform
+that travels sideways, light and heavy gravity, a ship in draughts, and
+combinations with a cracked platform, a node and a timer, each solved with
+timing error to spare, replayed in the simulation, shifted early and late,
+and solved twice to the same run; three tracks that cannot be cleared are
+refused.
+
+**2. Daily Remix.** M2 refused to remix any track in which a channel reached
+across a join between two parts. That rule is gone. A join that a channel or
+a moving piece crosses now **binds** the two parts: they move as one, and the
+track is remixed around them (`remixBonds`, `isRemixOrder(order, count,
+bonds)` in `src/game/levels/remix.ts`). A timer moves with its part. The
+checker says how many joins a track leaves free
+(`npm run level -- check <file>`); the lab binds 1 of 3. The 2.6 tracks bind
+nothing, and `npm run remixes` regenerates their stored orders byte for byte:
+V2 remixes are untouched. A level designer is now limited only in this: a
+track whose every join is bound has no remix, and the checker says so.
+
+**3. Determinism.** `src/game/dev/digest.ts` folds a run into two numbers: a
+state hash (the exact bits of position, velocity, flags, speed, platform,
+zone and channel times, every step) and an event hash (step, kind, values,
+place and timing of every event, in order). The drawn angle is left out on
+purpose: it is the one value that goes through `Math.atan2`, which engines
+may round differently, and nothing reads it back. `tests/determinism.test.ts`
+(16 tests) holds the five tracks and the lab to stored digests, attempt after
+attempt on one simulation, after a crash, and resumed from a snapshot every
+97 steps. That last test found a real fault, **present in 2.6 too**: a
+snapshot did not keep how far off the beat the last action was, so events
+after a practice checkpoint carried the wrong timing value until the next
+press. Fixed (`lastOff` in `Snapshot`).
+`?selftest` in the address of any build plays every reference run three times
+on the device and compares them with the numbers of the development machine:
+`same`, `DIFFERENT` (the device computes otherwise) or `UNSTEADY` (the device
+disagrees with itself). Node and headless Chromium 158 agree. **No real
+device has run it.**
+
+**4. Route strip.** The level card and the pause screen now show the zones
+the reference run passes through (tinted bands: light, heavy, up, down),
+stretches with pieces that move (travelling, triggered, crumbling), small
+size (thin) and the pair (doubled), and name them per part for screen
+readers. Seen on the lab in a browser; the 2.6 tracks have none and look as
+before.
+
+**5. Sounds.** `npm run sounds` renders every effect through the game's own
+code in a browser's offline audio context and measures it: not silent, not
+clipping, starts at once, dies away, and the pairs a player must tell apart
+differ in loudness curve, brightness or length. `-- --out sound-check` writes
+WAV files for listening. It found two faults in M2's sounds: leaving a zone
+peaked at 0.004, a quarter of the quietest sound of 2.6, and a platform
+breaking could not be told from dying. Both were rewritten. It is a measuring
+tool: **a pass says the sound exists and has the right shape, not that it
+sounds right.** To be heard at M7, on speakers: trigger, crack, break, zone
+in (rising and falling), zone out, bump (soft and hard), warn (both
+pitches), the air of a zone (high and low).
+
+## M3 report
+
+**Rule kept throughout:** nothing in M3 reads a clock of its own or anything
+measured from the sound card. The world's state is a function of the beat and
+of the song as written; the camera's of the run. `src/game/sim` gained one
+pure function (`arrival`) that the simulation itself does not call. The
+golden run hashes and the digests of all tracks are unchanged.
+
+**The music's map** (`src/game/world/mood.ts`). For each song, per sixteenth
+note: an intensity (the section's energy pulled towards how many parts are
+actually playing, eased over a bar into a louder section but not into a drop,
+which lands all at once), the climb of a riser, the snare, and which section
+it is. `moodAt(map, beat)` answers the same beat the same way whatever was
+asked before, so a replay and a held frame look as the run looked. It is the
+per-song intensity map of the plan; M4's new songs get theirs for free.
+
+What follows it:
+- the track line burns low in a quiet part and high in a loud one, and
+  answers the kick more the more is going on;
+- the sky's level follows it, swells through a riser and is fullest as a
+  drop lands;
+- the half beats of the ruler along the ground answer the snare, and every
+  mark stands taller through a riser;
+- when a section begins, a front of light runs out along the ruler from the
+  player over two beats;
+- dust in the air: more of it the more the music does, drawn upwards through
+  a riser.
+
+**Announcing** (`arrival` in `src/game/sim/level.ts`). What is about to
+change the track says so two beats ahead: a piece that will appear shows its
+outline, firming up and filling from the middle, whole at the moment it is
+solid; a piece that will move shows the outline of where it will come to
+rest; spikes do both in the colour of danger. A piece on a timer is announced
+whatever the player does; one fired by touch from the touch on. By ear, a
+tick on each of the two beats before, the second higher. The zone that has
+hold of the player is fuller and its edge lit, and has an air of its own
+while the player is in it.
+
+**Unbuilt ground.** Ahead of where the track has been built, where the
+ground will be is drawn as a faint line at track height, broken at the pits:
+a gap is seen before the ground around it arrives.
+
+**Camera** (`src/game/render/camera.ts`). Four additions and one rule over
+them: the player never sees less of what is coming than in 2.6.
+- Speed: the faster the track, the further left the player sits (up to 4.5%
+  of the width more track ahead at 1.5×). Never the other way.
+- Carrying: on a lift or in a draught the view leans up to 1.1 cells the way
+  the player is being taken.
+- Impact: a hard landing, a ship striking a surface or a platform giving way
+  nudges the picture by at most 0.16 cells; it is back at rest within a third
+  of a second at any frame rate. Under the Screen shake setting.
+- Sections: the view opens by 3.5% (half that when the section is not a
+  drop) and closes again. It never closes in.
+Reduced motion turns all four off, and the camera is then identical to
+2.6's to the bit (tested). `tests/living-world.test.ts` (9 tests) runs a
+40-second run on five screen shapes through every speed, carry, kick and
+breath against the 2.6 camera, frame by frame.
+
+**Sounds added:** `warn` (two pitches) and the air of a zone (`Sfx.air`),
+both measured by `npm run sounds`; neither heard.
+
+**Measured before and after** (`npm run regress`, the whole pass, headless
+Chromium on a software renderer, 2 at a time): M2 tree 42 of 42 checks in
+36.2 minutes, M3 tree 42 of 42 in 35.5. Draw calls per frame are unchanged
+(4 to 5 on Low, about 6.1 to 6.8 on High, never more than 8). A frame of
+Genesis on High has 71 shapes on average where it had 62 (the dust and the
+line over unbuilt ground); the heap stays flat at 9.5 to 10.7 MB. Frame
+times on the software renderer moved within their noise and say nothing
+about a device. `tsc` clean, 353 tests, build, and `npm run sounds` (39
+sounds) pass.
+
+**Not done, and why.**
+- Background structures that move, and layers in front of the track: not
+  written. The sky reacts through its existing level; new structures belong
+  with the new palettes and identities of M5, and a layer in front of the
+  track needs criterion 7 checked on finished tracks.
+- The relief on blocks is still faint next to their outline glow: M5, with
+  the palettes.
+- The music itself does not react to the run (no filter by zone): it would
+  stack with the muffling of pause and crash, and cannot be judged unheard.
+- The five 2.6 tracks have no dynamics, so on them M3 shows only the music's
+  map, the camera and the line over unbuilt ground. Announcing, zones and
+  their sounds were seen only on the lab.
+
+**Not verified.** No GPU, no Chromebook, no phone; frame times are a software
+renderer's. No sound was heard. How the camera *feels* (the lean, the nudge,
+the breath) was not judged by anyone: only its limits were tested. The
+amounts are constants at the top of `camera.ts` and are expected to be tuned
+at M7 on the real devices.
