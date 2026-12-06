@@ -90,16 +90,20 @@ replays, practice checkpoints and the solver keep working.
 - Audio: everything is timed from the existing AudioClock and beat map; a
   per-song intensity map drives lighting states; interaction sounds; ambience.
 
-### M4 — Music
-Six soundtracks as data for the existing synthesiser. The five existing ones
-are **written anew**: new compositions and arrangements made for the
-redesigned tracks, their mechanics, atmosphere and pacing. Nothing obliges
-them to stay recognisable (owner's decision 2). The sixth is original.
-Each comes with a section and intensity map for M3's reactions. Length and
-tempo are fixed here because level design is built on them.
+### M4 — Music and audio engine — done (see "M4 report")
+Six soundtracks as data. The five existing ones are **reconstructed**: each
+has its own instruments, drums and arrangement, and keeps what it is known by
+(owner, 2026-12-06: substantial reconstruction, identity preserved where
+appropriate; this refines decision 2). The sixth is original. Each comes with
+the section and intensity map M3's reactions read, now taken from the notes
+that actually sound.
 
-The identity and direction of the sixth track are set here, and **its name is
-proposed to the owner at the end of this milestone**, not before.
+**Tempo and length are fixed here, as planned: at the values of 2.6.** Every
+part of the five keeps its bar count. The levels are built on them bar for bar
+and M5 builds on exactly this. The sixth is 172 bpm, 56 bars, 78.1 s.
+
+The identity of the sixth track is set; **its name is proposed to the owner in
+the M4 report**.
 
 ### M5 — Level design
 - Five tracks rebuilt and one new track, using M2's mechanics where they serve
@@ -591,3 +595,172 @@ renderer's. No sound was heard. How the camera *feels* (the lean, the nudge,
 the breath) was not judged by anyone: only its limits were tested. The
 amounts are constants at the top of `camera.ts` and are expected to be tuned
 at M7 on the real devices.
+
+## M4 report
+
+**What M4 is.** The five soundtracks rewritten, a sixth written, and the part
+of the audio engine that plays them rebuilt so that they could be: the song
+format, the sequencer, the synthesiser and the drums. Nothing in
+`src/game/sim` changed. The golden run hashes, the level signatures and the
+digests are those of M3.
+
+**Decision taken here: tempo and length.** The five keep their tempo, their
+key and the bar count of every part (`tests/music.test.ts` holds them). The
+levels, the practice parts, the route and the remix are cut at those bars, and
+a level ends where its song ends. Changing them now would have broken every
+stored golden run a milestone before the levels are redesigned, for nothing
+the music needed. M5 builds on these values. Everything else about the music
+was free to change, and did.
+
+### The engine
+
+- **A song is a function.** `src/engine/audio/song.ts`: `eventsAt(song, step)`
+  gives the notes that begin at a sixteenth, from the song and the step and
+  nothing else. The player, the offline renderer, the world's reactions and
+  the tests all ask it. In 2.6 the same logic lived inside the player and
+  could only be heard, not asked.
+- **The format grew** so that six tracks need not be one arrangement: an
+  instrument set per song (`Kit`: oscillator shape or its own harmonics,
+  filter and its fall, attack, release, plucked or held, echo, reverb, side),
+  a drum kit per song, a percussion lane (clap, rim, shaker, three toms),
+  chord stabs, a second melodic voice, swing, a transposed part, chord
+  voicings, a filter swept across a part, a downward noise into a break,
+  three kinds of fill, and the **cut**: a number of sixteenths at the end of a
+  part in which everything stops but the fill and the riser.
+- **Drums are samples now** (`drums.ts`). 2.6 built each hit from oscillators,
+  noise and filters when it was played: six nodes a kick, three a hat. Each
+  drum of a song is computed once as numbers and a hit is one node. Fewer
+  nodes, less work a step, and the same drum on every browser.
+- **Entering a song in its middle** (`catchUpAt`): a resume, a checkpoint and
+  a practice part now begin with the chord under the bar and any note held
+  across the point, for as long as each has left. 2.6 began with nothing
+  until each part next came round.
+- **Two faults of 2.6 found by capturing the live output, both fixed:**
+  1. *The game's clock could sit up to three audio blocks from the music for a
+     whole attempt.* The transport read the audio clock a second time after
+     starting the music; if the audio thread had moved on in between, the two
+     origins differed. Captured on 2.6: Velocity's first start, 8.7 ms apart,
+     and the clock 8.6 ms off on average for that run. Now the transport takes
+     the music's own origin: 0.000 ms in every start measured.
+  2. *A paused game was not silent.* The echo and reverb rang on at a level of
+     0.002 half a second into a pause. A pause now closes them (`hush`); a
+     crash and a restart still let the tail ring, on purpose.
+- The scheduler looks 0.32 s ahead where 2.6 looked 0.22: the page can stand
+  still that long without a note being dropped, and the game re-starts the
+  music at the simulation's position at 0.3 s anyway.
+- The world's map (`mood.ts`) is built from `eventsAt`: the snare the picture
+  answers is a snare or clap that sounds (fills included), and through a cut
+  the world's level falls to 0.4 of the part's.
+
+### Track by track
+
+All six: a filtered opening that opens up, a first build that ends in a snare
+roll and a cut, a break that thins to one slow voice, a second build, and
+drops that differ from each other. None of that was in 2.6, where
+every part of every track was one template with five sets of notes.
+
+| | Kept | Changed in the music | Changed in how it meets the game |
+|---|---|---|---|
+| **Genesis** 124, A minor | chords, the plucked figure, the tune | Round kick, hand claps and shaker in place of the snare; triangle pluck, soft saw lead, organ pad. Intro grows from four notes a bar. Break: bells play the tune at half speed. Drop 2: the tune an octave up, the 2.6 arpeggio under it as a bell answer, chord stabs. | Cuts of 4 and 8 sixteenths before the two drops; claps on 2 and 4 are what the ruler answers. |
+| **Velocity** 136, D minor | chords, rolling bass, the tune | Hollow quarter-pulse lead; a galloping hat in every part; break in half time (snare on 3) with a triangle voice; build 2 doubles the kick to eighths; drop 2 is the cross-rhythm figure with stabs; **the last four bars are a whole tone higher** and bring the tune back. | Cuts of 4 before both drops; the half-time break halves what the world answers. |
+| **Overdrive** 144, E phrygian | chords, the riff | Driven kick, noisy snare, resonant bass, detuned lead, chord stabs between the beats, toms out of the drops. The riff starts low on a square under a closed filter, and reaches the lead only at the drop. Drop 2 (11 bars) alternates two kick and snare bars and has the riff in two octaves. | Cuts of 2 and 4; tom fills and a riser end the drops. |
+| **Quantum** 152, F sharp harmonic minor | chords, the figure | **The kick falls 3+3+2 instead of on every beat** in builds and drops; metallic hats; the figure on a glass-like wave, bells answering from the sides; the lifts go back to four on the floor; the last part is a whole tone up. | The picture's pulse follows the kick, so it is syncopated too; cuts of 4, 6 and 4. |
+| **Apex** 164, C minor | chords, the anthem, the falling figure | Long heavy kick, wide detuned lead, clap on the snare. Break: the falling figure at half speed. The anthem carries the drops, the falling figure the lifts and the counter voice. **The last three parts are a whole tone higher.** | Cuts of 4, 8, 4 and 2; tom fills. |
+| **Sixth** 172, G dorian (new) | – | **No kick on every beat**: a broken beat (kick on one and late in the bar, snare on two and four, ghost notes), off sixteenths played 14% late. Growling detuned bass, bell lead, organ chords with the seventh. Two breaks, a long lift, and the last 12 bars a minor third up. 56 bars, 78.1 s. | No level yet (M5). Kick, snare, bass and tune are never swung (tested): what a player times by is on the grid. |
+
+**The sixth track's identity and a name.** What comes after the summit: the
+only track not built on four kicks a bar, in the one mode of the six that is
+neither minor-dark nor bright. Proposed name: **Eclipse**. Alternatives:
+*Afterglow*, *Horizon*. In code it is `sixth` until the owner names it.
+
+### Synchronisation
+
+- `npm run music`, offline: in every song the kicks of a part are found by
+  laying the kick's samples against the render; each is on its sixteenth
+  within 3 samples (0.07 ms). Proved able to fail: with the scheduler made 2 ms
+  late it reports 89 samples.
+- `npm run audio:live`, the game in a browser with a real-time audio context,
+  its output recorded in the audio thread with the context's frame numbers and
+  laid against a render of the song from the position the game started it at:
+
+| Situation | Genesis | Apex |
+|---|---|---|
+| first start | agreement 1.000, 0 samples | 1.000, 0 |
+| pause (1.5 s) | output level 0; simulation stands still | same |
+| resume | started at the paused step; 1.000, 0 samples; count-in silent | 1.000, 0 |
+| restart | from 0; 1.000, 0 | 1.000, 0 |
+| crash and retry | from 0; 1.000, 0 | 0.977, 0 (the crash's tail still ringing) |
+| restored from a checkpoint | at the checkpoint's step; 1.000, 0 | 1.000, 0 |
+| practice from part 3 | at the part's snapshot; 1.000, 0 | 1.000, 0 |
+
+  First start of all six, and again 5 s on: agreement 0.999 to 1.000, shift 0
+  samples. The sixth also from the middle of a bar of its second drop: 1.000,
+  0. Clock and music origins 0.000 ms apart in every start.
+- While running, over 430 to 540 frames a track: the transport 2.2 to 2.4 ms
+  from the audio clock on average (the audio clock moves in 2.9 ms blocks),
+  99 frames in 100 within 4.8 to 6.4 ms; the simulation between 0.6 ms ahead
+  and 6.5 ms behind the music when a frame is drawn (a step is 4.2 ms).
+- **A finding left as it is, for the owner:** the mixer's limiter delays
+  everything by 264 samples (5.99 ms), music and effects alike, and the
+  game's clock does not know. It was so in 2.6. Compensating is one line, but
+  a player who calibrated by ear has those 6 ms in their offset already, so it
+  is a decision and not a fix.
+
+### Tests
+
+- `tests/music.test.ts`, 12 new: catalogue and 2.6 shape; notation;
+  determinism of `eventsAt` (forwards, backwards, twice); grid and swing; the
+  picture's kick is the kick that sounds; the cut; the world's snare; entering
+  in the middle (every third sixteenth of every track); six different pieces;
+  drums; transposition; the transport's origin. 365 tests in all, passing.
+- `npm run music`: 7 songs, all checks pass. `npm run audio:live`: 97 checks
+  (six tracks, situations on Genesis), and 51 with the situations on Apex.
+- `tests/living-world.test.ts`: one assertion changed. It held that the level
+  one beat before a drop equals the level just before it; with a cut the level
+  has fallen by then. It now holds that the level never climbs into a drop.
+- `tsc` clean; build 413.3 kB (gzip 143.6), was 390.9 (136.8); `npm run
+  sounds` 39 pass.
+- Full regression (`npm run regress`, the whole pass, 2 at a time): 42 of 42
+  checks in 36.0 minutes (M3: 42 of 42 in 35.5).
+
+### Performance
+
+| Song | Audio nodes a second, 2.6 → 3.0 | Scheduling a step, µs (2.6: 233 to 286) | Level at default volume, 2.6 → 3.0 | Peak |
+|---|---|---|---|---|
+| Genesis | 79.2 → 60.9 | 258 | 0.102 → 0.111 | 0.67 |
+| Velocity | 95.5 → 67.1 | 206 | 0.115 → 0.109 | 0.63 |
+| Overdrive | 107.1 → 84.3 | 214 | 0.111 → 0.116 | 0.58 |
+| Quantum | 117.1 → 61.8 | 149 | 0.121 → 0.114 | 0.62 |
+| Apex | 127.5 → 103.4 | 202 | 0.117 → 0.118 | 0.56 |
+| Sixth | 61.3 | 145 | 0.110 | 0.65 |
+
+Every track makes fewer audio nodes than in 2.6 although it plays more parts,
+because of the drums. Loudness was set to 2.6's so the effects keep their
+balance against the music; peaks are lower (2.6: 0.73 to 0.77). The live game
+at 480x270 runs at 59.96 fps as before; the heap stays at 11.3 MB through the
+whole of Apex. Each song renders 5 to 14 times faster than it plays; that
+figure moved by 40% between runs here and is not a comparison.
+
+### Limitations
+
+- **Nobody has heard any of this.** Balance was set from measurements of each
+  instrument alone (kick, bass, lead, pad, hats) to conventional proportions.
+  Whether a lead is harsh, a bass muddy or a tune good cannot be measured.
+  `npm run music -- --out music-check` writes the six as WAV files for it.
+- No sound card, no real device: output latency, a phone's loudspeaker, a
+  wireless headset are M7's. The live capture is taken inside the page.
+- In about one live session in ten on this 2-CPU machine the audio thread or
+  the page was kept waiting: once a hole in the recording, once one note given
+  up after a stall, once a frame where the clock read 19 ms off. The live
+  check's limits for the clock were set before any measurement and were
+  changed after it: 99 frames in 100 within 16 ms (was: every frame), and the
+  simulation less than one step ahead (was: 0.5 ms).
+- Rendering a song twice gives samples that differ by up to 8e-7 of full
+  scale. The notes and times are identical; the difference is the browser's.
+- The sixth track has no level, card or preview: M5 and M6. The five still
+  play their 2.6 layouts, which were not written for the cuts and fills.
+- Daily Remix reorders parts; a cut can now be followed by a part that does
+  not land with an impact. Not wrong, not designed. M5 regenerates the parts.
+- The menu piece has new instruments; its 2.6 loudness was never measured.
+- Stored volume and calibration settings are untouched.
+

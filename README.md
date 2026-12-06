@@ -318,6 +318,47 @@ dies away, and the pairs a player must tell apart by ear differ. It needs a
 Chrome (`CHROME_PATH`). It cannot tell whether a sound is pleasant: that
 takes ears.
 
+## The music (3.0, in progress)
+
+Six soundtracks, the menu piece and the click of the calibration tool, all in
+`src/game/music/songs.ts` as data: a tempo, a key, a set of instruments, and
+parts made of patterns written sixteen characters to the bar. The notation is
+at the top of `src/engine/audio/song.ts`.
+
+What a song plays at each sixteenth is a function of the song and the step and
+of nothing else (`eventsAt`). The player (`music.ts`) asks it a third of a
+second ahead of the audio clock and hands the notes to the synthesiser
+(`synth.ts`); the world's reactions (`world/mood.ts`) ask the same function, so
+the picture answers the notes that sound. Started in the middle (a resume, a
+checkpoint, a practice part) a song also gets what was already sounding there
+(`catchUpAt`): the chord under the bar and any note held across the point.
+
+Drums are worked out once per song as samples (`drums.ts`) and a hit is one
+audio node. The five tracks of 2.6 keep their tempo and the length of every
+part, because the levels are built on them.
+
+```
+npm run music                      # render every song, measure it
+npm run music -- --out music-check # also write a WAV of each, to listen to
+npm run audio:live                 # the game in a browser, its sound captured live
+npm run audio:live -- --deep apex --out audio-check
+```
+
+`npm run music` renders each song through the game's own mixer and checks that
+it does not clip, that drops are louder than breaks, that the breath before a
+drop is one, that both loudspeakers and one alone carry it, that every kick is
+on its sixteenth, that a song started in its middle is the same music, and what
+it costs in audio nodes against 2.6.
+
+`npm run audio:live` runs the game with a real-time audio context, records
+what leaves the page, and lays it against a render of the song after a first
+start, a pause and resume, a restart, a crash and retry, a checkpoint and a
+practice part: what sounds must be the song, at the position the game's clock
+gives, to within half a millisecond.
+
+Neither has ears. A song can pass both and be dull or harsh; that takes the
+WAV files and a person, and the game on a real device.
+
 ## Visual checks
 
 ```bash

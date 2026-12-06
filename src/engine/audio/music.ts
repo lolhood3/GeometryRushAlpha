@@ -1,97 +1,9 @@
 import type { AudioEngine } from './engine.ts';
-import { bass, hat, impact, kick, lead, midiHz, pad, pluck, riser, snare, type Group } from './synth.ts';
+import { analyseSong, catchUpAt, eventsAt, getCompiled, newEventList, type Compiled, type Song } from './song.ts';
+import { makeGroup, Voices, type Group } from './synth.ts';
 
-/**
- * Pattern notation
- *   drums  – 16 characters per bar: `x` hit, `o` ghost hit, `.` rest
- *   notes  – 16 characters per bar: `0-9 a-e` scale degree, `-` sustain, `.` rest
- * Patterns may span several bars and repeat for the length of the section.
- * Spaces are ignored. Bass and arp degrees are relative to the bar's chord,
- * lead degrees are relative to the key.
- */
-export interface SongSection {
-  name: string;
-  bars: number;
-  /** Scale degree of the chord root for each bar (cycled). */
-  chords: number[];
-  kick?: string;
-  snare?: string;
-  hat?: string;
-  bass?: string;
-  arp?: string;
-  lead?: string;
-  pad?: number;
-  /** 0..1 – how intense the visuals should be. */
-  energy: number;
-  /** Noise riser covering this many bars at the end of the section. */
-  riser?: number;
-  /** Crash + sub drop on the first beat. */
-  impact?: boolean;
-  /** Snare roll through the last bar. */
-  fill?: boolean;
-}
-
-export interface Song {
-  id: string;
-  bpm: number;
-  /** MIDI note of the tonic in the bass register. */
-  root: number;
-  scale: number[];
-  leadWave: OscillatorType;
-  sections: SongSection[];
-  loop?: boolean;
-}
-
-interface Compiled {
-  song: Song;
-  stepDur: number;
-  totalSteps: number;
-  /** First step of each section. */
-  starts: number[];
-  kickAt: Uint8Array;
-  energyAt: Float32Array;
-}
-
-const FILL = 'x...x...x.x.xxxx';
-const clean = (s: string | undefined): string => (s ? s.replace(/\s+/g, '') : '');
-
-function degreeOf(ch: string): number {
-  const c = ch.charCodeAt(0);
-  if (c >= 48 && c <= 57) return c - 48;
-  if (c >= 97 && c <= 122) return c - 87;
-  return NaN;
-}
-
-function compileSong(song: Song): Compiled {
-  const starts: number[] = [];
-  let total = 0;
-  for (const s of song.sections) { starts.push(total); total += s.bars * 16; }
-  const kickAt = new Uint8Array(total + 1);
-  const energyAt = new Float32Array(total + 1);
-  song.sections.forEach((s, i) => {
-    const k = clean(s.kick);
-    for (let n = 0; n < s.bars * 16; n++) {
-      const step = starts[i] + n;
-      energyAt[step] = s.energy;
-      if (k && k[n % k.length] !== '.') kickAt[step] = 1;
-    }
-    if (s.impact) kickAt[starts[i]] = 1;
-  });
-  kickAt[total] = 1;
-  energyAt[total] = 1;
-  return { song, stepDur: 60 / song.bpm / 4, totalSteps: total, starts, kickAt, energyAt };
-}
-
-const compiled = new Map<Song, Compiled>();
-function getCompiled(song: Song): Compiled {
-  let c = compiled.get(song);
-  if (!c) { c = compileSong(song); compiled.set(song, c); }
-  return c;
-}
-
-export function songBeats(song: Song): number {
-  return getCompiled(song).totalSteps / 4;
-}
+export type { Song, SongSection, Kit, Patch, DrumKit } from './song.ts';
+export { songBeats } from './song.ts';
 
 export interface PlayOptions {
   /** Song position to start from, in seconds. */
@@ -103,6 +15,44 @@ export interface PlayOptions {
 }
 
 /**
+ * How far ahead of the audio clock notes are scheduled, and how often the schedule is topped up. The page can stand
+ * still for this long (a collected heap, a slow frame) without the music missing a note. 2.6 allowed 0.22 s; the
+ * game re-starts the music at the simulation's position once it is 0.3 s behind, so nothing is ever dropped before
+ * that happens.
+ */
+export const LOOKAHEAD = 0.32;
+export const SCHEDULE_MS = 30;
+
+/**
+ * Plays every step of `c` whose time falls in `[from, to)` on the context's clock, where step 0 sounds at `t0`.
+ * Returns the next step. One function for the game and for the renders the checks compare against, so the two
+ * cannot schedule differently.
+ */
+export function scheduleSteps(c: Compiled, voices: Voices, t0: number, next: number, from: number, to: number, loop: boolean, list = newEventList()): number {
+  for (;;) {
+    const t = t0 + next * c.stepDur;
+    if (t >= to) break;
+    const idx = loop ? next % c.totalSteps : next;
+    if (idx > c.totalSteps) break;
+    // Never play notes whose time has already passed (after a stall).
+    if (t >= from - 0.01) {
+      eventsAt(c, idx, list);
+      const at = Math.max(t, from);
+      // A note that fails to schedule must not stall the sequencer on its step.
+      for (let i = 0; i < list.n; i++) { try { voices.play(list.events[i], at); } catch { /* skip this note */ } }
+    }
+    next++;
+  }
+  return next;
+}
+
+/** What is already sounding when a song is entered at `step`: held notes and the chord under the bar. */
+export function scheduleCatchUp(c: Compiled, voices: Voices, step: number, at: number, list = newEventList()): void {
+  catchUpAt(c, step, list);
+  for (let i = 0; i < list.n; i++) { try { voices.play(list.events[i], at); } catch { /* skip this note */ } }
+}
+
+/**
  * Sample-accurate step sequencer. Notes are scheduled on the audio clock a
  * short window ahead of time, so timing never depends on frame rate or timer
  * jitter, and the song position can be read back as the game's master clock.
@@ -111,11 +61,17 @@ export class MusicPlayer {
   private readonly audio: AudioEngine;
   private cur: Compiled | null = null;
   private group: Group | null = null;
+  private voices: Voices | null = null;
   private t0 = 0;
   private nextStep = 0;
   private loop = false;
   private timer: ReturnType<typeof setInterval> | null = null;
-  private static readonly LOOKAHEAD = 0.22;
+  private readonly list = newEventList();
+  /** Counted for the checks: how many times music was started, and how many steps were given up as too late. */
+  starts = 0;
+  skipped = 0;
+  /** How long the scheduler was kept from running, the last time a step was given up (seconds). */
+  lastStall = 0;
 
   constructor(audio: AudioEngine) {
     this.audio = audio;
@@ -123,6 +79,8 @@ export class MusicPlayer {
 
   get playing(): boolean { return this.cur !== null; }
   get song(): Song | null { return this.cur ? this.cur.song : null; }
+  /** The time on the audio clock at which position 0 of the song is, or would have been, played. */
+  get origin(): number { return this.t0; }
 
   play(song: Song, opts: PlayOptions = {}): void {
     this.stop(0.03);
@@ -132,33 +90,34 @@ export class MusicPlayer {
     const c = getCompiled(song);
     const offset = Math.max(0, opts.offset ?? 0);
     const delay = opts.delay ?? 0.06;
+    const group = makeGroup(a, song.kit.level ?? 1);
+    const voices = new Voices(a, group, song);
+    voices.prepare();
+    // The clock is read once, after everything that takes time: this is the origin the game's clock uses too.
+    const now = ctx.currentTime;
     this.cur = c;
     this.loop = opts.loop ?? !!song.loop;
-    this.t0 = ctx.currentTime + delay - offset;
+    this.t0 = now + delay - offset;
     this.nextStep = Math.ceil(offset / c.stepDur - 1e-6);
+    this.starts++;
 
-    const out = ctx.createGain();
-    const pump = ctx.createGain();
-    const rev = ctx.createGain();
-    const echo = ctx.createGain();
-    rev.gain.value = 0.22;
-    echo.gain.value = 0.2;
-    pump.connect(out);
-    out.connect(a.musicIn);
-    rev.connect(a.reverbIn);
-    echo.connect(a.delayIn);
     if (opts.fadeIn) {
-      out.gain.setValueAtTime(0.0001, ctx.currentTime);
-      out.gain.exponentialRampToValueAtTime(1, ctx.currentTime + opts.fadeIn);
+      group.out.gain.setValueAtTime(0.0001, now);
+      group.out.gain.exponentialRampToValueAtTime(1, now + opts.fadeIn);
     }
-    this.group = { out, pump, rev, echo };
-    a.delay.delayTime.setValueAtTime((60 / song.bpm) * 0.75, ctx.currentTime);
+    this.group = group;
+    this.voices = voices;
+    a.delay.delayTime.setValueAtTime((60 / song.bpm) * 0.75, now);
+    a.unhush(now + delay);
 
+    const step = this.loop ? this.nextStep % c.totalSteps : this.nextStep;
+    scheduleCatchUp(c, voices, step, Math.max(now, this.t0 + this.nextStep * c.stepDur), this.list);
     this.schedule();
-    this.timer = setInterval(() => this.schedule(), 30);
+    this.timer = setInterval(() => this.schedule(), SCHEDULE_MS);
   }
 
-  stop(fade = 0.08): void {
+  /** Stops the music over `fade` seconds. With `hush` its reverb and echo stop with it (a pause). */
+  stop(fade = 0.08, hush = false): void {
     if (this.timer !== null) { clearInterval(this.timer); this.timer = null; }
     const g = this.group;
     const ctx = this.audio.ctx;
@@ -171,7 +130,9 @@ export class MusicPlayer {
       }
       setTimeout(() => { g.out.disconnect(); g.rev.disconnect(); g.echo.disconnect(); }, fade * 1000 + 700);
     }
+    if (hush) this.audio.hush(Math.max(fade, 0.1));
     this.group = null;
+    this.voices = null;
     this.cur = null;
   }
 
@@ -187,98 +148,20 @@ export class MusicPlayer {
 
   /** Beat-synchronous visual drivers for an arbitrary song position. */
   analyse(song: Song, time: number, out: { pulse: number; energy: number }): void {
-    const c = getCompiled(song);
-    let step = Math.floor(time / c.stepDur);
-    const last = c.totalSteps;
-    const wrap = (n: number) => (song.loop ? ((n % last) + last) % last : Math.max(0, Math.min(last, n)));
-    out.energy = c.energyAt[wrap(step)];
-    out.pulse = 0;
-    for (let back = 0; back < 16; back++, step--) {
-      if (step < 0 && !song.loop) break;
-      if (c.kickAt[wrap(step)]) {
-        const dt = time - step * c.stepDur;
-        out.pulse = Math.exp(-dt * 7.5);
-        return;
-      }
-    }
+    analyseSong(song, time, out);
   }
 
   private schedule(): void {
     const c = this.cur;
-    const g = this.group;
+    const v = this.voices;
     const a = this.audio;
-    if (!c || !g || !a.ctx || a.ctx.state !== 'running') return;
-    const horizon = a.ctx.currentTime + MusicPlayer.LOOKAHEAD;
+    if (!c || !v || !a.ctx || a.ctx.state !== 'running') return;
     const now = a.ctx.currentTime;
-    for (;;) {
-      const t = this.t0 + this.nextStep * c.stepDur;
-      if (t > horizon) break;
-      const idx = this.loop ? this.nextStep % c.totalSteps : this.nextStep;
-      if (idx > c.totalSteps) {
-        if (this.timer !== null) { clearInterval(this.timer); this.timer = null; }
-        break;
-      }
-      // Never play notes whose time has already passed (after a stall).
-      // A note that fails to schedule must not stall the sequencer on its step.
-      if (t >= now - 0.01) { try { this.emit(c, g, idx, Math.max(t, now)); } catch { /* skip this step */ } }
-      this.nextStep++;
-    }
-  }
-
-  private emit(c: Compiled, g: Group, step: number, t: number): void {
-    const a = this.audio;
-    const song = c.song;
-    const sd = c.stepDur;
-    if (step === c.totalSteps) {
-      // Final hit: crash and tonic chord ringing out.
-      impact(a, g, t);
-      kick(a, g, t, 1);
-      pad(a, g, t, [0, 2, 4, 7].map((d) => this.hz(song, d, 12)), sd * 24, 1.6);
-      return;
-    }
-    let si = c.starts.length - 1;
-    while (si > 0 && c.starts[si] > step) si--;
-    const sec = song.sections[si];
-    const n = step - c.starts[si];
-    const bar = Math.floor(n / 16);
-    const inBar = n % 16;
-    const chord = sec.chords[bar % sec.chords.length];
-    const lastBar = bar === sec.bars - 1;
-
-    if (n === 0 && sec.impact) impact(a, g, t);
-    if (sec.riser && inBar === 0 && bar === sec.bars - sec.riser) riser(a, g, t, sec.riser * 16 * sd);
-
-    const k = clean(sec.kick);
-    if (k) { const ch = k[n % k.length]; if (ch !== '.') kick(a, g, t, ch === 'o' ? 0.6 : 1); }
-    const s = sec.fill && lastBar ? FILL : clean(sec.snare);
-    if (s) { const ch = s[n % s.length]; if (ch !== '.') snare(a, g, t, ch === 'o' ? 0.45 : sec.fill && lastBar ? 0.55 + inBar / 40 : 1); }
-    const h = clean(sec.hat);
-    if (h) { const ch = h[n % h.length]; if (ch !== '.') hat(a, g, t, ch === 'o' ? 0.45 : 1, ch === 'X'); }
-
-    if (sec.pad && inBar === 0) {
-      pad(a, g, t, [0, 2, 4].map((d) => this.hz(song, chord + d, 12)), sd * 16, sec.pad);
-    }
-    const b = clean(sec.bass);
-    if (b) this.note(b, n, (deg, len) => bass(a, g, t, this.hz(song, chord + deg, 0), len * sd * 0.92));
-    const ar = clean(sec.arp);
-    if (ar) this.note(ar, n, (deg) => pluck(a, g, t, this.hz(song, chord + deg, 24), 0.9));
-    const l = clean(sec.lead);
-    if (l) this.note(l, n, (deg, len) => lead(a, g, t, this.hz(song, deg, 24), len * sd * 0.9, 1, song.leadWave));
-  }
-
-  private note(pattern: string, n: number, play: (degree: number, steps: number) => void): void {
-    const len = pattern.length;
-    const deg = degreeOf(pattern[n % len]);
-    if (Number.isNaN(deg)) return;
-    let steps = 1;
-    while (steps < 16 && pattern[(n + steps) % len] === '-') steps++;
-    play(deg, steps);
-  }
-
-  private hz(song: Song, degree: number, transpose: number): number {
-    const sc = song.scale;
-    const oct = Math.floor(degree / sc.length);
-    const idx = ((degree % sc.length) + sc.length) % sc.length;
-    return midiHz(song.root + transpose + oct * 12 + sc[idx]);
+    // Steps that a stall has put behind the clock are not played late: the music stays where the clock says it is.
+    const due = Math.floor((now - 0.01 - this.t0) / c.stepDur) + 1;
+    if (due > this.nextStep) { this.skipped += due - this.nextStep; this.lastStall = now - this.t0 - this.nextStep * c.stepDur + LOOKAHEAD; }
+    this.nextStep = scheduleSteps(c, v, this.t0, this.nextStep, now, now + LOOKAHEAD, this.loop, this.list);
+    const idx = this.loop ? 0 : this.nextStep;
+    if (idx > c.totalSteps && this.timer !== null) { clearInterval(this.timer); this.timer = null; }
   }
 }

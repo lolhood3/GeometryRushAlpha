@@ -1035,7 +1035,7 @@ export class Game {
   pause(): void {
     const ph = this.state.phase;
     if (this.state.mode !== 'play' || (ph !== 'running' && ph !== 'countdown' && ph !== 'dead')) return;
-    this.transport.stop(0.05);
+    this.transport.stop(0.05, true);
     this.input.setEnabled(false);
     this.pending.length = 0;
     this.set({ phase: 'paused', countdown: 0 });

@@ -8,10 +8,10 @@ export interface Volumes {
 /**
  * Owns the AudioContext and the mixing graph.
  *
- *   instruments ─┬─► pump ─┐
- *     (drums) ───┴─────────┴─► musicIn ─► musicFilter ─► music ─┐
- *     reverb / delay sends ─────────────► musicFilter           ├─► master ─► limiter ─► out
- *   sound effects ─────────────────────────────────────► sfx ───┘
+ *   instruments ─┬─► pump ─► tone ─┐
+ *     (drums) ───┴─────────────────┴─► musicIn ─► musicFilter ─► music ─┐
+ *     reverb / delay sends ─► tails ───────────► musicFilter            ├─► master ─► limiter ─► out
+ *   sound effects ──────────────────────────────────────────────► sfx ──┘
  *
  * Every sound in the game goes through one of the two buses, so volume
  * settings, muffling (pause / death) and limiting stay consistent.
@@ -27,6 +27,10 @@ export class AudioEngine {
   delayIn!: GainNode;
   delay!: DelayNode;
   noise!: AudioBuffer;
+  /** What the reverb and the echo give back. Closed while the game is paused: a paused game is silent. */
+  private tails!: GainNode;
+  private feedback!: GainNode;
+  private hushed = false;
 
   /** User calibration added on top of the reported output latency (ms). */
   offsetMs = 0;
@@ -78,11 +82,26 @@ export class AudioEngine {
   private build(): void {
     const Ctor = window.AudioContext ?? (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
     const ctx = new Ctor({ latencyHint: 'interactive' });
-    this.ctx = ctx;
     ctx.addEventListener('statechange', () => this.onStateChange?.());
     // iOS mutes Web Audio with the ringer switch unless the page asks for media playback.
     const session = (navigator as Navigator & { audioSession?: { type: string } }).audioSession;
     if (session) { try { session.type = 'playback'; } catch { /* unsupported value */ } }
+    this.wire(ctx);
+  }
+
+  /**
+   * The same mixing graph on a context that renders to memory instead of to the loudspeakers. The music it gives
+   * is the music the game plays: the checks compare what the game put out against it.
+   */
+  static offline(ctx: OfflineAudioContext, vol: Volumes = { master: 1, music: 1, sfx: 1, muted: false }): AudioEngine {
+    const a = new AudioEngine();
+    a.vol = { ...vol };
+    a.wire(ctx as unknown as AudioContext);
+    return a;
+  }
+
+  private wire(ctx: AudioContext): void {
+    this.ctx = ctx;
 
     const limiter = ctx.createDynamicsCompressor();
     limiter.threshold.value = -8;
@@ -135,7 +154,9 @@ export class AudioEngine {
     this.reverbIn = ctx.createGain();
     this.reverbIn.connect(reverb);
     reverb.connect(reverbOut);
-    reverbOut.connect(this.musicFilter);
+    this.tails = ctx.createGain();
+    this.tails.connect(this.musicFilter);
+    reverbOut.connect(this.tails);
 
     this.delay = ctx.createDelay(1.5);
     this.delay.delayTime.value = 0.3;
@@ -149,7 +170,8 @@ export class AudioEngine {
     this.delay.connect(damp);
     damp.connect(fb);
     fb.connect(this.delay);
-    damp.connect(this.musicFilter);
+    damp.connect(this.tails);
+    this.feedback = fb;
 
     this.applyVolumes(0);
   }
@@ -180,6 +202,38 @@ export class AudioEngine {
     const f = 20000 * Math.pow(0.02, amount);
     this.musicFilter.frequency.cancelScheduledValues(c.currentTime);
     this.musicFilter.frequency.setTargetAtTime(f, c.currentTime, Math.max(0.01, time / 3));
+  }
+
+  /**
+   * Silences what the reverb and the echo are still giving back, over `fade` seconds, and lets the echo run empty.
+   * For a pause: the music stops, and so does its tail.
+   */
+  hush(fade = 0.12): void {
+    const c = this.ctx;
+    if (!c) return;
+    const t = c.currentTime;
+    this.hushed = true;
+    for (const p of [this.tails.gain, this.feedback.gain]) {
+      p.cancelScheduledValues(t);
+      p.setValueAtTime(p.value, t);
+      p.linearRampToValueAtTime(0, t + fade);
+    }
+  }
+
+  /** Opens the reverb and the echo again at `at` on the context's clock (when the next music begins). */
+  unhush(at: number): void {
+    const c = this.ctx;
+    if (!c) return;
+    const t = Math.max(c.currentTime, at);
+    if (!this.hushed) return;
+    this.hushed = false;
+    const open = (p: AudioParam, v: number): void => {
+      p.cancelScheduledValues(c.currentTime);
+      p.setValueAtTime(p.value, c.currentTime);
+      p.setValueAtTime(v, t);
+    };
+    open(this.tails.gain, 1);
+    open(this.feedback.gain, 0.36);
   }
 
   suspend(): void {

@@ -155,8 +155,10 @@ test('mood: sections begin on their beat, the first with nothing, a drop all at 
       if (song.sections[s].impact) {
         drops++;
         // Nothing of a drop is given away before it lands.
+        // Where the part before it ends in a breath the level has fallen by then, and it never climbs.
         moodAt(map, beat - 1, m);
-        assert.ok(Math.abs(m.intensity - before) < 1e-6, `${id}: section ${s} leaked into the bar before it`);
+        if (song.sections[s - 1].cut) assert.ok(m.intensity >= before - 1e-6, `${id}: the level climbs into section ${s}`);
+        else assert.ok(Math.abs(m.intensity - before) < 1e-6, `${id}: section ${s} leaked into the bar before it`);
       }
       const r = song.sections[s - 1].riser;
       if (r) {

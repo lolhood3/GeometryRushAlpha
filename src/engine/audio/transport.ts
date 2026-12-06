@@ -39,8 +39,11 @@ export class Transport {
     this.origin = perf + delay - offset;
     if (this.usingAudio) {
       this.music.play(song, { offset, delay, loop });
-      this.audioT0 = this.audio.now + delay - offset;
-      this.skew = this.audio.now - perf;
+      // One origin for the music and for the clock. Reading the audio clock a second time here, as 2.6 did, could
+      // land a few blocks later than the music's own reading and leave the game that much behind for the attempt.
+      this.audioT0 = this.music.origin;
+      this.origin = performance.now() / 1000 + (this.audioT0 - this.audio.now);
+      this.skew = this.audio.now - performance.now() / 1000;
     }
   }
 
@@ -55,10 +58,11 @@ export class Transport {
     this.start(this.song, Math.max(0, t), Math.max(0, -t));
   }
 
-  stop(fade = 0.06): void {
+  /** Stops the song. With `hush` the reverb and echo are silenced too: for a pause, where nothing should ring on. */
+  stop(fade = 0.06, hush = false): void {
     if (!this.active) return;
     this.active = false;
-    if (this.usingAudio) this.music.stop(fade);
+    if (this.usingAudio) this.music.stop(fade, hush);
   }
 
   /** Current song position in seconds (may be negative during a lead-in). */

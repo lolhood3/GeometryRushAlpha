@@ -1,4 +1,5 @@
-import type { Song, SongSection } from '../../engine/audio/music.ts';
+import type { Song } from '../../engine/audio/music.ts';
+import { eventsAt, getCompiled, newEventList, Tone } from '../../engine/audio/song.ts';
 
 /**
  * What the music is doing, as the world needs to know it.
@@ -35,21 +36,14 @@ export interface SongMap {
   kinds: string[];
 }
 
-const clean = (p: string | undefined): string => (p ?? '').replace(/[\s|]/g, '');
-const busy = (p: string | undefined): number => {
-  const c = clean(p);
-  if (!c) return 0;
-  let n = 0;
-  for (const ch of c) if (ch !== '.' && ch !== '-') n++;
-  return n / c.length;
-};
+/** How much each kind of part adds to how full a section is, and how many of them in a bar count as full. */
+const WEIGHT: [tones: number[], full: number, share: number][] = [
+  [[Tone.Kick], 4, 0.3], [[Tone.Snare, Tone.Clap, Tone.Rim, Tone.Tom], 2, 0.15], [[Tone.Hat, Tone.Open, Tone.Shaker], 8, 0.15],
+  [[Tone.Bass], 8, 0.2], [[Tone.Arp, Tone.Stab], 11, 0.1], [[Tone.Lead, Tone.Counter], 8, 0.1],
+];
 
-/** How full a section is, 0..1: drums count for most, then bass, then the tune. */
-function density(s: SongSection): number {
-  const d = Math.min(1, busy(s.kick) * 4) * 0.3 + Math.min(1, busy(s.snare) * 8) * 0.15 + Math.min(1, busy(s.hat) * 2) * 0.15 +
-    Math.min(1, busy(s.bass) * 2) * 0.2 + Math.min(1, busy(s.arp) * 1.5) * 0.1 + Math.min(1, busy(s.lead) * 2) * 0.1;
-  return Math.max(0, Math.min(1, d));
-}
+/** How quiet the world goes in the breath before a drop, as a share of the section's level. */
+const CUT_LEVEL = 0.4;
 
 const maps = new WeakMap<Song, SongMap>();
 
@@ -64,15 +58,36 @@ export function songMap(song: Song): SongMap {
   const rise = new Float32Array(total + 1);
   const section = new Uint8Array(total + 1);
   const snareAt = new Uint8Array(total + 1);
+  // What the song plays is asked of the song itself, step by step: the world answers the notes that sound, with
+  // the fills, the bars a part leaves out and the breath before a drop, and not the patterns as they are written.
+  const c = getCompiled(song);
+  const list = newEventList();
+  const counts = new Float32Array(Tone.End + 1);
   song.sections.forEach((s, i) => {
-    const level = Math.max(0, Math.min(1, s.energy * 0.7 + density(s) * 0.3));
-    const sn = clean(s.snare);
     const len = s.bars * BAR;
+    counts.fill(0);
     for (let n = 0; n < len; n++) {
       const step = starts[i] + n;
-      raw[step] = level;
+      eventsAt(c, step, list);
+      for (let k = 0; k < list.n; k++) {
+        const e = list.events[k];
+        counts[e.tone]++;
+        if ((e.tone === Tone.Snare && e.vel >= 0.7) || e.tone === Tone.Clap) snareAt[step] = 1;
+      }
+    }
+    let d = 0;
+    for (const [tones, full, share] of WEIGHT) {
+      let hits = 0;
+      for (const t of tones) hits += counts[t];
+      d += Math.min(1, hits / s.bars / full) * share;
+    }
+    const level = Math.max(0, Math.min(1, s.energy * 0.7 + Math.min(1, d) * 0.3));
+    const cutFrom = s.cut ? len - s.cut : len;
+    for (let n = 0; n < len; n++) {
+      const step = starts[i] + n;
+      // Into the breath over half a beat: quick, and still not a step in the picture.
+      raw[step] = !s.cut || n < cutFrom - 2 ? level : n >= cutFrom ? level * CUT_LEVEL : n === cutFrom - 1 ? level * (1 + CUT_LEVEL * 2) / 3 : level * (2 + CUT_LEVEL) / 3;
       section[step] = i;
-      if (sn && sn[n % sn.length] !== '.' && sn[n % sn.length] !== '-') snareAt[step] = 1;
       if (s.riser) {
         const from = len - s.riser * BAR;
         if (n >= from) rise[step] = (n - from + 1) / (s.riser * BAR);
@@ -89,6 +104,8 @@ export function songMap(song: Song): SongMap {
     const at = starts[i];
     const next = raw[at], prev = raw[at - 1];
     if (impact[i] || next <= prev) continue;
+    // A part that ends in a breath does not lean towards the next: it has gone quiet on purpose.
+    if (song.sections[i - 1].cut) continue;
     const span = Math.min(BAR, at - starts[i - 1]);
     for (let n = 0; n < span; n++) {
       const k = (n + 1) / (span + 1);
