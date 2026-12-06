@@ -13,7 +13,8 @@
     "remixes": "node scripts/build-remixes.ts",
     "level": "node scripts/level.ts",
     "visual": "node scripts/visual.mjs",
-    "regress": "node scripts/regress.mjs"
+    "regress": "node scripts/regress.mjs",
+    "sounds": "node scripts/sounds.mjs"
   },
   "dependencies": {
     "@fontsource-variable/geist": "^5.3.0",

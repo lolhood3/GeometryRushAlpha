@@ -193,6 +193,20 @@
 .route__span--cube { background: var(--cube); }
 .route__span--ship { background: var(--ship); }
 .route__span--wave { background: var(--wave); }
+.route__span.is-mini { height: 4px; }
+.route__span.is-dual::after { content: ''; position: absolute; left: 0; right: 0; bottom: 9px; height: 100%; background: inherit; opacity: 0.75; }
+.route__span.is-dual.is-flipped::after { bottom: auto; top: 9px; }
+/* Zones the run passes through: a tint the height of the strip, in the colour the zone has on the track. */
+.route__zone { position: absolute; top: -2px; bottom: -2px; min-width: 2px; background: var(--zone); opacity: 0.3; box-shadow: inset 1px 0 0 var(--zone), inset -1px 0 0 var(--zone); }
+.route__zone--light { --zone: #80f2ff; }
+.route__zone--heavy { --zone: #ff9e4d; }
+.route__zone--up { --zone: #8cff99; }
+.route__zone--down { --zone: #ff80bf; }
+/* Pieces that move: a broken line along the middle. Even dashes travel, short ones answer something, dots give way. */
+.route__move { position: absolute; top: 50%; height: 2px; margin-top: -1px; min-width: 4px; color: #ffe066; background: repeating-linear-gradient(90deg, currentColor 0 5px, transparent 5px 8px); }
+.route__move--answer { background: repeating-linear-gradient(90deg, currentColor 0 2px, transparent 2px 5px); }
+.route__move--break { color: #ff6fae; background: repeating-linear-gradient(90deg, currentColor 0 2px, transparent 2px 4px); }
+.route__with { color: var(--ink-2); }
 .route__mark { position: absolute; top: -3px; bottom: -3px; width: 2px; margin-left: -1px; }
 .route__mark--best { background: var(--accent); box-shadow: 0 0 0 1px #04060c; }
 .route__mark--crash { background: var(--hazard); box-shadow: 0 0 8px var(--hazard); }

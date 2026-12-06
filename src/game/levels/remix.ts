@@ -1,6 +1,6 @@
 import type { Song } from '../../engine/audio/music.ts';
 import { CELLS_PER_BEAT, Gate, Kind, Style } from '../sim/constants.ts';
-import { beatAtX, compileLevel, makeObj, xAtBeat, type Level, type LevelMeta, type Obj, type SpeedSeg, type Trigger } from '../sim/level.ts';
+import { compileLevel, makeObj, xAtBeat, type Level, type LevelMeta, type Obj, type SpeedSeg, type Trigger } from '../sim/level.ts';
 import { Sim } from '../sim/sim.ts';
 
 /**
@@ -64,13 +64,47 @@ export function entriesOf(level: Level, toggles: number[], parts: Part[]): Entry
   return out;
 }
 
-/** True when `order` keeps the first and last part in place and uses every part exactly once. */
-export function isRemixOrder(order: number[], count: number): boolean {
+/**
+ * True when `order` keeps the first and last part in place and uses every part exactly once. Given `bound` (see
+ * `remixBonds`), it also has to keep every bound pair of parts next to each other, the earlier one first.
+ */
+export function isRemixOrder(order: number[], count: number, bound?: readonly boolean[]): boolean {
   if (order.length !== count || order[0] !== 0 || order[count - 1] !== count - 1) return false;
   const seen = new Set(order);
   if (seen.size !== count) return false;
   for (const i of order) if (!Number.isInteger(i) || i < 0 || i >= count) return false;
+  if (bound) for (let k = 0; k < count - 1; k++) if (bound[k] && order[order.indexOf(k) + 1] !== k + 1) return false;
   return true;
+}
+
+/**
+ * Which neighbouring parts have to stay neighbours: `bound[k]` is true when parts `k` and `k + 1` cannot be parted.
+ *
+ * Two things bind parts. A channel whose source and listeners are in different parts (a node in one part that opens
+ * a wall in the next, a timer whose beat is in one and whose bridge is in another): moved apart, what fires could
+ * come after what answers. And a piece that moves and whose travel reaches across the join: it would hang into
+ * whatever part came next.
+ *
+ * A track is free to do either. The parts it binds are then moved as one, and the remix has fewer orders to choose
+ * from; a track that binds every join has none, and `checkLevel` says how many it leaves.
+ */
+export function remixBonds(level: Level, parts: readonly Part[]): boolean[] {
+  const n = parts.length;
+  const bound: boolean[] = new Array(Math.max(0, n - 1)).fill(false);
+  if (!level.dynamic) return bound;
+  const srcX = parts.map((p) => xAtBeat(level, p.beat));
+  const partOfX = (x: number): number => { let i = n - 1; while (i > 0 && x < srcX[i] - EPS) i--; return i; };
+  const partOfBeat = (beat: number): number => { let i = n - 1; while (i > 0 && beat < parts[i].beat - EPS) i--; return i; };
+  const lo: number[] = level.channels.map((c) => (c.beat >= 0 ? partOfBeat(c.beat) : n));
+  const hi: number[] = level.channels.map((c) => (c.beat >= 0 ? partOfBeat(c.beat) : -1));
+  for (const o of level.objs) {
+    const i = partOfX(o.x);
+    const c = o.chan >= 0 ? o.chan : o.fire;
+    if (c >= 0) { lo[c] = Math.min(lo[c], i); hi[c] = Math.max(hi[c], i); }
+    if (o.dyn) for (let k = partOfX(o.x0); k < partOfX(o.x1 - EPS); k++) bound[k] = true;
+  }
+  for (let c = 0; c < lo.length; c++) for (let k = lo[c]; k < hi[c]; k++) bound[k] = true;
+  return bound;
 }
 
 const speedAt = (segs: SpeedSeg[], beat: number): number => {
@@ -88,6 +122,11 @@ const VEHICLE_GATE = [Gate.Cube, Gate.Ship, Gate.Wave];
 export function remixLevel(source: Level, parts: Part[], entries: Entry[], order: number[], meta: LevelMeta): Level {
   const n = parts.length;
   if (!isRemixOrder(order, n)) throw new Error(`${source.meta.id}: not a remix order: ${order.join(',')}`);
+  const bound = remixBonds(source, parts);
+  if (!isRemixOrder(order, n, bound)) {
+    const k = bound.findIndex((b, i) => b && order[order.indexOf(i) + 1] !== i + 1);
+    throw new Error(`${source.meta.id}: the order ${order.join(',')} parts what belongs together at beat ${parts[k + 1].beat}: a channel or a moving piece reaches across that join, so parts ${k} and ${k + 1} move as one`);
+  }
   for (const e of entries) if (e.dual) throw new Error(`${source.meta.id}: a part begins in dual mode and cannot be moved`);
 
   const srcX = parts.map((p) => xAtBeat(source, p.beat));
@@ -124,8 +163,8 @@ export function remixLevel(source: Level, parts: Part[], entries: Entry[], order
   const shift = (i: number): number => newX[i] - srcX[i];
 
   const objs: Obj[] = [];
-  /** The part each channel lives in: a channel fired by the beat lives where that beat is. */
-  const channelPart = source.channels.map((c) => (c.beat >= 0 ? partOfBeat(c.beat) : -1));
+  /** How many beats later each part now begins. Parts that are bound together are moved by the same amount. */
+  const late = (i: number): number => startBeat[i] - parts[i].beat;
   const moved = (o: Obj, dx: number): Obj => ({ ...o, x: o.x + dx, x0: o.x0 + dx, x1: o.x1 + dx, cx0: o.cx0 + dx, cx1: o.cx1 + dx });
 
   for (const o of source.objs) {
@@ -152,13 +191,7 @@ export function remixLevel(source: Level, parts: Part[], entries: Entry[], order
     // What moves keeps time with its part: a part that now starts `late` beats later finds everything in it where it
     // was, `late` beats on. (2.6 added here instead of taking away, which is the same thing only while every part is
     // a whole number of half swings long. That held for its saws; it does not hold for a platform.)
-    if (o.mx !== 0 || o.my !== 0) m.phase = o.phase - (startBeat[i] - parts[i].beat) / o.period;
-    if (o.chan >= 0 || o.fire >= 0) {
-      // Everything on one channel has to stay together, or what fires it could come after what answers it.
-      const c = o.chan >= 0 ? o.chan : o.fire;
-      if (channelPart[c] < 0) channelPart[c] = i;
-      else if (channelPart[c] !== i) throw new Error(`${source.meta.id}: the channel of the piece at beat ${beatAtX(source, o.x).toFixed(1)} reaches across the join at beat ${parts[Math.max(i, channelPart[c])].beat}; a part can only be moved with everything its channels touch`);
-    }
+    if (o.mx !== 0 || o.my !== 0) m.phase = o.phase - late(i) / o.period;
     objs.push(m);
   }
 
@@ -222,7 +255,7 @@ export function remixLevel(source: Level, parts: Part[], entries: Entry[], order
   }
 
   // A channel fired by the beat fires at the same moment of its part, wherever the part now is.
-  const channels = source.channels.map((c, k) => ({ beat: c.beat < 0 ? -1 : startBeat[channelPart[k]] + c.beat - parts[channelPart[k]].beat }));
+  const channels = source.channels.map((c) => ({ beat: c.beat < 0 ? -1 : c.beat + late(partOfBeat(c.beat)) }));
   return compileLevel({ meta, objs, pits, segs, triggers, endBeat: source.endBeat, channels });
 }
 

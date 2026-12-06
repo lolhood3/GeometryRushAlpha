@@ -51,6 +51,27 @@ interface Frame {
  * a branch only survives when *all* copies survive, which proves the level is
  * beatable with human timing tolerance rather than frame-perfect inputs.
  */
+/**
+ * The part of a search state that only tracks with things that move have. Two runs in the same place at the same
+ * moment are still different runs when:
+ *
+ * - a channel fired at a different step (its pieces are somewhere else from here on, a cracked platform goes at a
+ *   different moment);
+ * - one stands on a platform and the other on the ground beside it at the same height (the first is carried, the
+ *   second is not), or they stand on different platforms;
+ * - one is inside a zone and the other just outside it (the height is rounded for the key, the edge of a zone is
+ *   not), since everything vertical runs at another rate inside.
+ *
+ * Where a travelling platform is needs no entry: it is a function of the beat, and the beat is in the key already.
+ * Leaving any of this out cannot make the solver accept a track that cannot be cleared (what it returns is a run it
+ * played), but it can make it give up on one that can: a state wrongly taken for one already tried is never tried.
+ */
+export function dynamicKey(s: Sim): string {
+  let c = 0;
+  for (let i = 0; i < s.fired.length; i++) c = (c * 131 + (s.fired[i] + 2) * (i + 3)) | 0;
+  return ';' + c + 'p' + s.ride + 'z' + s.zone + (s.dual ? 'P' + s.tride + 'Z' + s.tzone : '');
+}
+
 export function solve(level: Level, options: Partial<SolveOptions> = {}): SolveResult {
   const opt = { ...DEFAULT_SOLVE, ...options };
   const offsets = opt.jitter > 0 ? [0, -opt.jitter, opt.jitter] : [0];
@@ -157,13 +178,7 @@ export function solve(level: Level, options: Partial<SolveOptions> = {}): SolveR
       let u = 0;
       for (let i = 0; i < s.used.length; i++) u = (u * 31 + s.used[i] * (i + 7)) | 0;
       k += ',' + u;
-      // Dynamics: when each channel fired decides where its pieces are from here on, so two runs that are in the
-      // same place with a platform cracked at different moments are not the same state.
-      if (s.fired.length > 0) {
-        let c = 0;
-        for (let i = 0; i < s.fired.length; i++) c = (c * 131 + (s.fired[i] + 2) * (i + 3)) | 0;
-        k += ';' + c;
-      }
+      if (level.dynamic) k += dynamicKey(s);
     }
     return k;
   };

@@ -153,16 +153,23 @@ export class Sfx {
         this.tone('square', 190, 120, 0.06, 0.05, { filter: 1200 });
         break;
       case 'break':
-        this.noise(0.28, 0.2, 'lowpass', 3400, 260);
-        this.noise(0.12, 0.08, 'highpass', 4200, 7000, 0.03);
-        this.tone('triangle', 150, 52, 0.22, 0.12);
+        // Pieces coming apart, one after another: three dry knocks going down, and a low note under the first. As
+        // first written it was one burst of noise over a falling note, which is what dying sounds like; measured,
+        // the two could not be told apart (`npm run sounds`). It is also kept well under the level of that sound.
+        this.noise(0.05, 0.13, 'bandpass', 2100, 1500, 0, 2.5);
+        this.noise(0.05, 0.11, 'bandpass', 1500, 1000, 0.07, 2.5);
+        this.noise(0.07, 0.09, 'bandpass', 1000, 600, 0.15, 2.5);
+        this.tone('triangle', 130, 70, 0.1, 0.07);
         break;
       case 'zoneIn':
         this.tone('sine', arg ? 300 : 520, arg ? 520 : 300, 0.2, 0.05, { attack: 0.03 });
         this.noise(0.2, 0.03, 'bandpass', arg ? 900 : 2400, arg ? 2400 : 900, 0, 4);
         break;
       case 'zoneOut':
-        this.noise(0.14, 0.022, 'bandpass', 1600, 1100, 0, 4);
+        // Measured at a peak of 0.004 as first written (`npm run sounds`): a quarter of the quietest sound the game
+        // is known to be heard with. A short falling note under the air, at the level of entering.
+        this.tone('sine', 400, 250, 0.12, 0.04, { attack: 0.02 });
+        this.noise(0.14, 0.05, 'bandpass', 1600, 1100, 0, 2);
         break;
       case 'bump': {
         // `arg` is how hard, 0..1.

@@ -1,10 +1,14 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { Ev, Kind } from '../src/game/sim/constants.ts';
 import { LevelBuilder, placeOf, type Level, type LevelMeta, type Place } from '../src/game/sim/level.ts';
 import { Sim } from '../src/game/sim/sim.ts';
 import { solve } from '../src/game/dev/solver.ts';
-import { entriesOf, remixLevel, remixReplay, type Part } from '../src/game/levels/remix.ts';
+import { entriesOf, isRemixOrder, partsOf, remixBonds, remixLevel, remixReplay, type Part } from '../src/game/levels/remix.ts';
+import { checkLevel } from '../src/game/dev/check.ts';
+import { getSong } from '../src/game/music/songs.ts';
+import { levelFromDoc, parseLevelDoc } from '../src/game/levels/format.ts';
 import { levelSignature } from '../src/game/progression/ghosts.ts';
 import { getLevel, LEVEL_IDS } from '../src/game/levels/index.ts';
 
@@ -103,16 +107,78 @@ test('a platform that travels is where it was at the same moment of its part, wh
   assert.ok(spread > 1.5, 'and it does travel in that time');
 });
 
-test('a part cannot be moved away from something its channel reaches', () => {
-  // The node is in the second part, the wall it opens in the third.
-  const src = new LevelBuilder(META).shard(2, 1).shard(4, 1).shard(6, 1)
-    .trigger(22, 0.5, 2).reactBlock(26, 26.5, 0, 4, { on: 2, dy: 5, over: 1 }).end(48).build();
-  const entries = entriesOf(src, [], PARTS);
-  assert.throws(() => remixLevel(src, PARTS, entries, [0, 2, 1, 3], { ...META, id: 'mixed' }), /reaches across the join at beat 24/);
-  // The same for a timer whose beat is in one part and whose bridge is in the next.
-  const late = new LevelBuilder(META).shard(2, 1).shard(4, 1).shard(6, 1)
-    .timer(1, 23).pit(26, 28).reactSlab(27, 8.4, 0, { on: 1, hidden: true, over: 0 }).end(48).build();
-  assert.throws(() => remixLevel(late, PARTS, entriesOf(late, [], PARTS), [0, 2, 1, 3], { ...META, id: 'mixed' }), /reaches across the join/);
+// ── Parts that belong together ─────────────────────────────────────────────
+
+const FIVE: Part[] = [{ beat: 0, endBeat: 12 }, { beat: 12, endBeat: 24 }, { beat: 24, endBeat: 36 }, { beat: 36, endBeat: 48 }, { beat: 48, endBeat: 60 }];
+/**
+ * Five parts. A node near the end of the second opens a wall at the start of the third; a timer in the second
+ * raises a bridge in the third. Nothing in the fourth. So the second and third belong together and the rest is free.
+ */
+const tied = (): Level => new LevelBuilder(META).shard(2, 1).shard(4, 1).shard(6, 1)
+  .trigger(22, 0.5, 2).reactBlock(26, 26.5, 0, 4, { on: 2, dy: 5, over: 1 })
+  .timer(1, 23).pit(28, 30).reactSlab(29, 8.4, 0, { on: 1, hidden: true, over: 0 })
+  .spikes(40, 1)
+  .end(60).build();
+
+test('a channel that reaches across a join binds the two parts, and only those', () => {
+  assert.deepEqual(remixBonds(tied(), FIVE), [false, true, false, false]);
+  assert.deepEqual(remixBonds(source(), PARTS), [false, false, false], 'channels that stay inside their part bind nothing');
+  // A platform whose travel crosses a join binds it too: it would hang into whatever came next.
+  const across = new LevelBuilder(META).shard(2, 1).shard(4, 1).shard(6, 1).movingSlab(24, 6, 5, { dx: 3, period: 4 }).end(48).build();
+  assert.deepEqual(remixBonds(across, PARTS), [false, true, false]);
+  // One that moves up and down beside the join does not.
+  const beside = new LevelBuilder(META).shard(2, 1).shard(4, 1).shard(6, 1).movingSlab(22, 6, 5, { dy: 3, period: 4 }).end(48).build();
+  assert.deepEqual(remixBonds(beside, PARTS), [false, false, false]);
+  // The 2.6 tracks have nothing that binds: every order they ever had is still an order.
+  for (const id of LEVEL_IDS) {
+    const level = getLevel(id);
+    const parts = partsOf(level, getSong(level.meta.song));
+    assert.equal(remixBonds(level, parts).some(Boolean), false, id);
+  }
+});
+
+test('bound parts move as one: an order that keeps them together is a remix, one that parts them is not', () => {
+  const src = tied();
+  const bound = remixBonds(src, FIVE);
+  assert.equal(isRemixOrder([0, 3, 1, 2, 4], 5, bound), true);
+  assert.equal(isRemixOrder([0, 2, 1, 3, 4], 5, bound), false, 'the wall before its node');
+  assert.equal(isRemixOrder([0, 1, 3, 2, 4], 5, bound), false, 'something put between them');
+  assert.equal(isRemixOrder([0, 2, 1, 3, 4], 5), true, 'without the bonds it would pass');
+
+  const jump = [Math.round(39.5 * TPB), Math.round(39.6 * TPB)];
+  const entries = entriesOf(src, jump, FIVE);
+  assert.throws(() => remixLevel(src, FIVE, entries, [0, 2, 1, 3, 4], { ...META, id: 'mixed' }), /parts what belongs together at beat 24.*parts 1 and 2 move as one/);
+
+  // Kept together, the pair goes twelve beats later with everything in step: node, wall, timer, bridge.
+  assert.equal(play(src, []).won, false, 'the spike in the fourth part needs a jump');
+  assert.equal(play(src, jump).won, true);
+  const level = remixLevel(src, FIVE, entries, [0, 3, 1, 2, 4], { ...META, id: 'mixed' });
+  assert.equal(level.channels.find((c) => c.beat >= 0)!.beat, 35, 'the timer of beat 23, twelve beats on');
+  const out = play(level, remixReplay(src, jump, FIVE, [0, 3, 1, 2, 4]));
+  assert.equal(out.won, true, `died at beat ${out.beat.toFixed(1)}`);
+  assert.equal(out.fired.length, 2);
+  assert.ok(Math.abs(out.fired[0].beat - 34) < 0.3, `node at ${out.fired[0].beat}`);
+  assert.ok(Math.abs(out.fired[1].beat - 35) < 0.02, `timer at ${out.fired[1].beat}`);
+  const node = level.objs.find((o) => o.kind === Kind.Trigger)!;
+  const wall = level.objs.find((o) => o.kind === Kind.Solid && o.ty === 5)!;
+  assert.equal(wall.cx0 - node.x, (26 - 22) * 4, 'the wall is as far behind its node as it was');
+});
+
+test('the checker says how much of a track Daily Remix can still move', () => {
+  // The lab ties some of its sections together; the note names those joins and no others.
+  const parsed = parseLevelDoc(JSON.parse(readFileSync(new URL('../levels/lab.json', import.meta.url), 'utf8')));
+  assert.ok(parsed.ok);
+  const lab = levelFromDoc(parsed.doc);
+  const song = getSong(lab.meta.song);
+  const parts = partsOf(lab, song);
+  const bound = remixBonds(lab, parts);
+  const note = checkLevel(lab, { song }).notes.find((n) => n.startsWith('Daily Remix'));
+  if (!bound.some(Boolean)) { assert.equal(note, undefined); return; }
+  assert.ok(note, 'a note about the joins');
+  bound.forEach((b, k) => assert.equal(note.includes(`beat ${parts[k + 1].beat}`), b, `join at beat ${parts[k + 1].beat}`));
+  // A track with no channels and nothing that moves gets no such note.
+  const plain = new LevelBuilder(META).shard(2, 1).shard(4, 1).shard(6, 1).end(48).build();
+  assert.equal(checkLevel(plain, { song }).notes.some((n) => n.startsWith('Daily Remix')), false);
 });
 
 test('a remixed track with a lift, a node and a cracked platform is still solved with timing error to spare', () => {

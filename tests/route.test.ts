@@ -57,7 +57,7 @@ test('route: vehicle spans are back to back and the shares add up', () => {
       assert.ok(Math.abs(route.spans[i].start - route.spans[i - 1].end) < 1e-9, `${id} span ${i} is contiguous`);
       const a = route.spans[i - 1];
       const b = route.spans[i];
-      assert.ok(a.mode !== b.mode || a.flipped !== b.flipped, `${id} span ${i} differs from the one before`);
+      assert.ok(a.mode !== b.mode || a.flipped !== b.flipped || a.mini !== b.mini || a.dual !== b.dual, `${id} span ${i} differs from the one before`);
     }
     const mix = modeMix(route);
     assert.ok(Math.abs(mix.reduce((n, m) => n + m.share, 0) - 1) < 1e-9, `${id} shares sum to 1`);

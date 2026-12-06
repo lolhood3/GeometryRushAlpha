@@ -35,6 +35,8 @@ export interface Snapshot {
   /** Dynamics: the step each channel fired at (-1: not yet), how many timed channels have fired, and for each body the platform it stands on, the zone it is in and whether it is against a surface. */
   fired: Int32Array; chanIdx: number;
   ride: number; tride: number; zone: number; tzone: number; touch: boolean; ttouch: boolean;
+  /** How far off the beat the last action was: every event until the next action carries it. */
+  lastOff: number;
 }
 
 /** How near a body's underside must be to a surface to count as resting on it, in cells. */
@@ -188,6 +190,7 @@ export class Sim {
       bestStreak: this.bestStreak, orbs: this.orbs, pads: this.pads,
       fired: this.fired.slice(), chanIdx: this.chanIdx,
       ride: this.ride, tride: this.tride, zone: this.zone, tzone: this.tzone, touch: this.touch, ttouch: this.ttouch,
+      lastOff: this.lastOff,
     };
   }
 
@@ -205,6 +208,7 @@ export class Sim {
     this.bestStreak = s.bestStreak; this.orbs = s.orbs; this.pads = s.pads;
     this.fired.set(s.fired); this.chanIdx = s.chanIdx;
     this.ride = s.ride; this.tride = s.tride; this.zone = s.zone; this.tzone = s.tzone; this.touch = s.touch; this.ttouch = s.ttouch;
+    this.lastOff = s.lastOff;
     // Which channels are still at work follows from when they fired.
     this.liveN = 0;
     this.zoneLo = 0;

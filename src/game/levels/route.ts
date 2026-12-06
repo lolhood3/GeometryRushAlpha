@@ -1,6 +1,6 @@
 import { getSong } from '../music/songs.ts';
-import { Kind, Mode, TICK_RATE } from '../sim/constants.ts';
-import { xAtBeat, type Level } from '../sim/level.ts';
+import { Kind, Mode, TICK_RATE, Zone } from '../sim/constants.ts';
+import { xAtBeat, type Level, type Obj } from '../sim/level.ts';
 import { Sim, type Snapshot } from '../sim/sim.ts';
 import { referenceReplay } from './daily.ts';
 import { getLevel } from './index.ts';
@@ -38,6 +38,8 @@ export interface RouteSection {
   energy: number;
   /** Vehicles used in this part, in order of first use. */
   modes: number[];
+  /** What else this part has, in the words the level card uses: zones entered, pieces that move. In order met. */
+  features: string[];
   /**
    * A calm moment of the reference run shortly before this part begins. Section
    * practice and the level preview start from here.
@@ -48,15 +50,49 @@ export interface RouteSection {
 export interface ModeSpan {
   mode: number;
   flipped: boolean;
+  /** Small size. */
+  mini: boolean;
+  /** Two bodies. */
+  dual: boolean;
   start: number;
   end: number;
 }
 
+export type ZoneKind = 'light' | 'heavy' | 'up' | 'down';
+/** A stretch the reference run spends inside a zone. */
+export interface ZoneSpan {
+  kind: ZoneKind;
+  start: number;
+  end: number;
+}
+
+/** `travel`: goes to and fro on the beat. `answer`: moves, appears or goes when something sets it off. `break`: gives way after it is stood on. */
+export type MoveKind = 'travel' | 'answer' | 'break';
+/** A stretch of track with pieces of one kind that move, from the first to the last of them. */
+export interface MoveSpan {
+  kind: MoveKind;
+  start: number;
+  end: number;
+  /** How many pieces. */
+  count: number;
+}
+
+export const ZONE_NAME: Record<ZoneKind, string> = { light: 'Light gravity', heavy: 'Heavy gravity', up: 'Updraught', down: 'Downdraught' };
+export const MOVE_NAME: Record<MoveKind, string> = { travel: 'Moving platforms', answer: 'Triggered pieces', break: 'Crumbling platforms' };
+
+export const zoneKind = (o: Obj): ZoneKind => (o.sub === Zone.Gravity ? (o.v > 1 ? 'light' : 'heavy') : o.v > 0 ? 'up' : 'down');
+/** What kind of mover a piece is. A piece that travels and also answers a channel is shown as what sets it apart: the answer. */
+export const moveKind = (o: Obj): MoveKind => (o.chan < 0 ? 'travel' : o.fire === o.chan ? 'break' : 'answer');
+
 export interface Route {
   levelId: string;
   sections: RouteSection[];
-  /** Vehicle and gravity along the track, back to back from 0 to 1. */
+  /** Vehicle, gravity, size and pair along the track, back to back from 0 to 1. */
   spans: ModeSpan[];
+  /** Zones the reference run passes through, in order. Empty on a track without any. */
+  zones: ZoneSpan[];
+  /** Where the track has pieces that move, by kind. Empty on a track without any. */
+  moving: MoveSpan[];
   /** Share of the run's time spent in each vehicle, indexed by Mode. Sums to 1. */
   share: number[];
   /** Times gravity turns over during the run. */
@@ -105,8 +141,32 @@ function named(plan: { kind: string }[]): string[] {
 /** Same rule the game uses before it drops a practice checkpoint. */
 const steady = (s: Sim): boolean => (s.mode === Mode.Cube ? s.grounded : Math.abs(s.vy) < 2.5);
 
+/** Pieces of one kind closer together than this share of the track are drawn as one stretch. */
+const MOVE_GAP = 0.012;
+
+function movingSpans(level: Level): MoveSpan[] {
+  const out: MoveSpan[] = [];
+  const open: Partial<Record<MoveKind, MoveSpan>> = {};
+  // Objects are held in the order of their left edges.
+  for (const o of level.objs) {
+    if (!o.dyn || o.kind === Kind.Zone || o.kind === Kind.Trigger) continue;
+    const kind = moveKind(o);
+    const start = Math.max(0, Math.min(1, o.x0 / level.endX)), end = Math.max(0, Math.min(1, o.x1 / level.endX));
+    const cur = open[kind];
+    if (cur && start <= cur.end + MOVE_GAP) { cur.end = Math.max(cur.end, end); cur.count++; continue; }
+    const span = { kind, start, end, count: 1 };
+    open[kind] = span;
+    out.push(span);
+  }
+  return out.sort((a, b) => a.start - b.start);
+}
+
 function trace(level: Level): Route {
-  const toggles = referenceReplay(level.meta.id) ?? [];
+  return traceRoute(level, referenceReplay(level.meta.id) ?? []);
+}
+
+/** The route of `level` as the run `toggles` plays it. */
+export function traceRoute(level: Level, toggles: readonly number[]): Route {
   const plan = sectionPlan(level);
   const names = named(plan);
   const sim = new Sim(level);
@@ -116,10 +176,12 @@ function trace(level: Level): Route {
   const sections: RouteSection[] = plan.map((p, i) => ({
     index: i, kind: p.kind, name: names[i], beat: p.beat, endBeat: p.endBeat,
     start: progressAt(p.beat), end: i === plan.length - 1 ? 1 : progressAt(p.endBeat),
-    energy: p.energy, modes: [], cursor: { snap: sim.save(), idx: 0, held: false },
+    energy: p.energy, modes: [], features: [], cursor: { snap: sim.save(), idx: 0, held: false },
   }));
 
-  const spans: ModeSpan[] = [{ mode: sim.mode, flipped: false, start: 0, end: 0 }];
+  const spans: ModeSpan[] = [{ mode: sim.mode, flipped: false, mini: false, dual: false, start: 0, end: 0 }];
+  const zones: ZoneSpan[] = [];
+  let zone = -1;
   const ticksIn = [0, 0, 0];
   let flips = 0;
   let lo = sim.speed;
@@ -167,12 +229,30 @@ function trace(level: Level): Route {
     const last = spans[spans.length - 1];
     const flipped = sim.grav < 0;
     last.end = sim.progress;
-    if (sim.mode !== last.mode || flipped !== last.flipped) {
+    if (sim.mode !== last.mode || flipped !== last.flipped || sim.mini !== last.mini || sim.dual !== last.dual) {
       if (flipped !== last.flipped) flips++;
-      spans.push({ mode: sim.mode, flipped, start: sim.progress, end: sim.progress });
+      spans.push({ mode: sim.mode, flipped, mini: sim.mini, dual: sim.dual, start: sim.progress, end: sim.progress });
     }
+    if (sim.zone !== zone) {
+      zone = sim.zone;
+      if (zone >= 0) {
+        const kind = zoneKind(level.objs[zone]);
+        zones.push({ kind, start: sim.progress, end: sim.progress });
+        if (!sections[cur].features.includes(ZONE_NAME[kind])) sections[cur].features.push(ZONE_NAME[kind]);
+      }
+    }
+    if (zone >= 0) zones[zones.length - 1].end = sim.progress;
   }
   spans[spans.length - 1].end = 1;
+
+  const moving = movingSpans(level);
+  for (const m of moving) {
+    // A stretch is named in every part it lies in.
+    for (const sec of sections) {
+      if (m.end <= sec.start || m.start >= sec.end) continue;
+      if (!sec.features.includes(MOVE_NAME[m.kind])) sec.features.push(MOVE_NAME[m.kind]);
+    }
+  }
 
   const all = ticksIn[0] + ticksIn[1] + ticksIn[2] || 1;
   let hazards = 0;
@@ -184,7 +264,7 @@ function trace(level: Level): Route {
     else if (o.kind === Kind.Pad) pads++;
   }
   return {
-    levelId: level.meta.id, sections, spans, share: ticksIn.map((n) => n / all), flips, speed: [lo, hi], hazards, orbs, pads,
+    levelId: level.meta.id, sections, spans, zones, moving, share: ticksIn.map((n) => n / all), flips, speed: [lo, hi], hazards, orbs, pads,
   };
 }
 

@@ -125,6 +125,24 @@ export function App({ canvas }: { canvas: HTMLCanvasElement }) {
     return () => { window.removeEventListener('keydown', onKey); window.removeEventListener('click', begin); };
   }, [stage]);
 
+  // `?selftest` in the address: the device plays every reference run in arithmetic alone and shows whether it got
+  // what the development machine got. In every build, loaded only when asked for.
+  useEffect(() => {
+    if (!new URLSearchParams(location.search).has('selftest')) return;
+    let cancelled = false;
+    void (async () => {
+      const [{ selfTest, selfTestText }, lab] = await Promise.all([import('../game/dev/selftest.ts'), import('../../levels/lab.json?raw')]);
+      if (cancelled) return;
+      const result = selfTest(JSON.parse(lab.default));
+      let box = document.getElementById('playtest-note');
+      if (!box) { box = document.createElement('pre'); box.id = 'playtest-note'; document.body.appendChild(box); }
+      box.className = result.ok ? 'is-ok' : '';
+      box.dataset.selftest = result.ok ? 'ok' : 'different';
+      box.textContent = selfTestText(result);
+    })();
+    return () => { cancelled = true; };
+  }, []);
+
   // Development: `?level=/levels/example.json` loads a level document and starts it in Practice.
   useEffect(() => {
     if (!import.meta.env.DEV || stage !== 'app') return;

@@ -14,7 +14,7 @@ import { writeFileSync } from 'node:fs';
 import { replay, solve } from '../src/game/dev/solver.ts';
 import { VERIFY } from '../src/game/dev/verify.ts';
 import { LEVEL_IDS, getLevel } from '../src/game/levels/index.ts';
-import { entriesOf, partsOf, remixLevel, remixReplay } from '../src/game/levels/remix.ts';
+import { entriesOf, isRemixOrder, partsOf, remixBonds, remixLevel, remixReplay } from '../src/game/levels/remix.ts';
 import { REPLAYS } from '../src/game/levels/replays.ts';
 import { getSong } from '../src/game/music/songs.ts';
 
@@ -40,6 +40,7 @@ LEVEL_IDS.forEach((id, li) => {
   if (parts.length > 10) throw new Error(`${id}: more than ten parts; orders are stored one digit per part`);
   const entries = entriesOf(source, REPLAYS[id], parts);
   const n = parts.length;
+  const bound = remixBonds(source, parts);
   const rand = rng(0x9e3779b9 ^ (li * 7919));
   const seen = new Set<string>();
   // Candidates that keep fewer of the original neighbours are tried first: they are the ones that feel rearranged.
@@ -57,6 +58,7 @@ LEVEL_IDS.forEach((id, li) => {
     let kept = 0;
     for (let i = 1; i < n; i++) if (order[i] === order[i - 1] + 1) kept++;
     if (kept === n - 1) continue; // the track as it is
+    if (!isRemixOrder(order, n, bound)) continue; // parts a channel or a moving piece holds together
     candidates.push({ order, kept });
   }
   candidates.sort((a, b) => a.kept - b.kept);
@@ -72,7 +74,7 @@ LEVEL_IDS.forEach((id, li) => {
     if (!solve(level, { ...VERIFY[id], maxNodes: 300_000 }).ok) continue;
     good.push(c.order.join(''));
   }
-  if (good.length === 0) throw new Error(`${id}: no remix order survives`);
+  if (good.length === 0) throw new Error(`${id}: no remix order survives${bound.some(Boolean) ? ` (joins held together: ${bound.map((b, i) => (b ? i + 1 : 0)).filter(Boolean).join(', ')} of ${n - 1})` : ''}`);
   out[id] = good;
   console.log(`${id.padEnd(10)} ${n} parts, ${good.length} orders kept of ${tried} tried`);
 });

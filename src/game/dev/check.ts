@@ -1,5 +1,6 @@
 import { Kind } from '../sim/constants.ts';
 import { beatAtX, type Level } from '../sim/level.ts';
+import { partsOf, remixBonds } from '../levels/remix.ts';
 import { React } from '../sim/constants.ts';
 import type { Song } from '../../engine/audio/music.ts';
 import { replay, solve, type SolveOptions } from './solver.ts';
@@ -79,6 +80,18 @@ export function checkLevel(level: Level, options: CheckOptions = {}): LevelRepor
       problems.push(`The track can be cleared, but not with all three shards inside ±${jitter} beat of timing error. The search that takes them got to beat ${r.maxBeat.toFixed(1)}, so look at shard ${at + 1} (beat ${beats[at].toFixed(1)}). Solver detail: ${r.death}`);
     } else {
       problems.push(`No run clears the track inside ±${jitter} beat of timing error. The furthest any run got is beat ${r.maxBeat.toFixed(1)} of ${level.endBeat}. Solver detail: ${r.death}`);
+    }
+  }
+  if (song && level.dynamic) {
+    // Daily Remix moves the parts of a track about. Parts that a channel or a moving piece ties together move as one.
+    const parts = partsOf(level, song);
+    const bound = remixBonds(level, parts);
+    const free = bound.filter((b) => !b).length;
+    const held = bound.map((b, k) => (b ? `beat ${parts[k + 1].beat}` : '')).filter(Boolean);
+    if (held.length > 0) {
+      notes.push(free > 1
+        ? `Daily Remix: ${held.length} of ${bound.length} joins are held together by a channel or a moving piece (${held.join(', ')}); the parts on either side move as one.`
+        : `Daily Remix cannot rearrange this track: ${held.length} of ${bound.length} joins are held together by a channel or a moving piece (${held.join(', ')}), which leaves nothing to swap.`);
     }
   }
   return { ok: problems.length === 0, problems, notes, seconds, counts, toggles, jitter, nodes: r.nodes, syncRate: r.syncRate };
