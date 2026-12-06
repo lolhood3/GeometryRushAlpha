@@ -246,6 +246,226 @@ void main() {
 ${FINISH}  o = vec4((rgb + shine) * alpha + v_line.rgb * glow, alpha);
 }`;
 
+/**
+ * Solids of a scene (3.0): the front of a solid, the faces that run back from it, and its picture in what lies
+ * under it. One instance each, laid out as every other shape is; the number says which: 32 the front, 33 the top,
+ * 34 the underside, 35 and 36 the left and right sides, 37 the picture below.
+ *
+ * A face is not a rectangle. Its near edge is an edge of the front, and its far edge is that same edge moved a
+ * share of the way towards the point the eye looks at, so that a solid left of that point shows its right side and
+ * one below it shows its top. The vertex shader works the four corners out; nothing is stored for them.
+ */
+export const SOLID_VS = `#version 300 es
+layout(location=0) in vec2 a_corner;
+layout(location=1) in vec2 a_pos;
+layout(location=2) in vec2 a_size;
+layout(location=3) in vec2 a_rs;
+layout(location=4) in vec2 a_ps;
+layout(location=5) in vec2 a_glow;
+layout(location=6) in vec4 a_fill;
+layout(location=7) in vec4 a_line;
+uniform vec4 u_cam;
+uniform float u_px;
+// The point faces run back towards, in the world, and how far towards it they go (0..1).
+uniform vec3 u_vp;
+out vec2 v_p;
+out vec2 v_world;
+flat out vec2 v_size;
+flat out vec4 v_par;
+flat out vec2 v_glow;
+flat out vec4 v_fill;
+flat out vec4 v_line;
+void main() {
+  float kind = a_rs.y - 32.0;
+  float c = cos(a_rs.x), s = sin(a_rs.x);
+  vec2 world;
+  if (kind < 0.5 || kind > 4.5) {
+    float pad = kind < 0.5 ? a_glow.x + u_px * 1.5 : 0.0;
+    vec2 local = a_corner * (a_size + pad);
+    world = a_pos + vec2(local.x * c - local.y * s, local.x * s + local.y * c);
+    v_p = local;
+  } else {
+    float t = a_corner.x;
+    vec2 e = kind < 1.5 ? vec2(t * a_size.x, a_size.y)
+      : kind < 2.5 ? vec2(t * a_size.x, -a_size.y)
+      : kind < 3.5 ? vec2(-a_size.x, t * a_size.y) : vec2(a_size.x, t * a_size.y);
+    world = a_pos + vec2(e.x * c - e.y * s, e.x * s + e.y * c);
+    float back = a_corner.y * 0.5 + 0.5;
+    world += (u_vp.xy - world) * u_vp.z * back;
+    v_p = vec2(t, back);
+  }
+  gl_Position = vec4((world - u_cam.xy) * u_cam.zw, 0.0, 1.0);
+  v_world = world;
+  v_size = a_size;
+  v_par = vec4(a_rs.y, a_ps.x, a_ps.y, 0.0);
+  v_glow = a_glow;
+  v_fill = a_fill;
+  v_line = a_line;
+}`;
+
+/**
+ * The fragment shader of a scene's solids. `material` is the scene's own GLSL and says what its solids are made of.
+ * It must define:
+ *
+ *   vec4 front(vec2 p, vec2 size, vec2 world, vec4 fill, vec4 line)   the colour of the front at `p`, alpha included
+ *   vec4 face(int kind, vec2 q, vec2 world, vec4 fill, vec4 line)     a face: 1 top, 2 underside, 3 left, 4 right;
+ *                                                                     q.x runs -1..1 along it, q.y 0..1 away from the eye
+ *   vec4 mirror(vec2 p, vec2 size, vec4 fill)                         the picture below, as light to be added
+ *
+ * and may use u_key (xy: where the scene's light is, in the world; z: its strength; w: seconds), u_keycol, and
+ * u_detail (x: 1 for the material's surface, 0 for its flat colour; y: the beat pulse).
+ *
+ * The program is built with the material in it, one program a scene, so that no pixel pays for a material it is
+ * not: the lesson of the lit pass, which cost a sixth of the frame when it shared a shader.
+ */
+export const solidFs = (material: string): string => `#version 300 es
+precision highp float;
+#define MAX_LIGHTS ${MAX_LIGHTS}
+in vec2 v_p;
+in vec2 v_world;
+flat in vec2 v_size;
+flat in vec4 v_par;
+flat in vec2 v_glow;
+flat in vec4 v_fill;
+flat in vec4 v_line;
+uniform float u_px;
+uniform vec4 u_light[MAX_LIGHTS];
+uniform vec3 u_lcol[MAX_LIGHTS];
+uniform int u_nl;
+uniform vec4 u_key;
+uniform vec3 u_keycol;
+uniform vec2 u_detail;
+out vec4 o;
+
+float sdBox(vec2 p, vec2 b, float r) {
+  vec2 q = abs(p) - b + r;
+  return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
+}
+${material}
+void main() {
+  int kind = int(v_par.x + 0.5) - 32;
+  if (kind == 5) { o = mirror(v_p, v_size, v_fill); return; }
+  if (kind != 0) {
+    vec4 c = face(kind, v_p, v_world, v_fill, v_line);
+    // The ends and the far edge of a face are outlines against the sky: softened over a pixel.
+    float wx = fwidth(v_p.x), wy = fwidth(v_p.y);
+    float e = (1.0 - smoothstep(1.0 - 1.5 * wx, 1.0, abs(v_p.x))) * (1.0 - smoothstep(1.0 - 1.5 * wy, 1.0, v_p.y));
+    o = vec4(c.rgb * c.a * e, c.a * e);
+    return;
+  }
+  float p1 = v_par.y;
+  float stroke = v_par.z;
+  vec2 p = v_p;
+  float d = sdBox(p, v_size, p1);
+  float fillMul = 1.0;
+  float aa = u_px;
+  float inside = 1.0 - smoothstep(-aa, aa, d);
+  vec4 fill = front(p, v_size, v_world, v_fill, v_line);
+  // The lights of play fall on a solid as they do in the lit pass: a bevel round the rim and a flat face.
+  vec3 shine = vec3(0.0);
+  if (u_nl > 0) {
+    float rim = smoothstep(-0.17, -0.01, d);
+    vec2 g = vec2(dFdx(d), dFdy(d));
+    float gn = length(g);
+    vec3 n = normalize(vec3(gn > 0.00001 ? g / gn * rim * 0.95 : vec2(0.0), 1.0 - rim * 0.8));
+    for (int i = 0; i < MAX_LIGHTS; i++) {
+      if (i >= u_nl) break;
+      vec4 L = u_light[i];
+      vec3 to = vec3(L.xy - v_world, L.w);
+      float a = max(0.0, 1.0 - dot(to.xy, to.xy) / (L.z * L.z));
+      shine += u_lcol[i] * a * a * max(dot(n, normalize(to)), 0.0);
+    }
+    shine *= fill.rgb * 0.55 + v_line.rgb * 0.2 + 0.035;
+  }
+
+${FINISH}  o = vec4((rgb + shine) * alpha + v_line.rgb * glow, alpha);
+}`;
+
+/**
+ * The sky of a scene and what lies under its track (3.0): two passes that between them cover the screen, as the
+ * shared backdrop does in one, but each scene's own. They are two programs that meet at the scene's horizon, and
+ * not one with a branch in it, so that no pixel of sky can be made to pay for the water, nor of water for the sky,
+ * whatever a graphics chip does with a branch.
+ *
+ * `body` is the scene's GLSL for one of the two. It must define  vec3 shade(vec2 fc)  for the pixel at `fc`, and
+ * may use the uniforms below and the helpers hash1, hash2, noise1 and wave. With `full` false the program is built
+ * without `FULL` defined: the scene's plain form, for the Low setting, which the scene writes inside
+ * `#ifdef FULL ... #else ... #endif`. It is a program of its own so that the plain form costs what it looks like.
+ *
+ * Nothing that is the same for every pixel is worked out per pixel: a scene mixes its colours on the processor and
+ * hands them over in `u_col`.
+ */
+export const skyFs = (body: string, full: boolean): string => `#version 300 es
+precision highp float;
+${full ? '#define FULL 1' : ''}
+uniform vec2 u_res;
+// Seconds, and how many pixels a cell of the track is: sizes are given in cells so that they hold at any size.
+uniform float u_time;
+uniform float u_cell;
+// The scene's horizon, in pixels from the bottom, and how far the track has gone by, in pixels.
+uniform float u_horizon;
+uniform float u_scroll;
+// What the scene has come to, from its arc (each scene says what the four mean), and x: the beat pulse, y: the
+// music's level.
+uniform vec4 u_state;
+uniform vec2 u_mood;
+// The scene's light: where it is on screen, in pixels, and how large.
+uniform vec3 u_sun;
+// The scene's colours for this frame, mixed on the processor. Each scene says what the eight are.
+uniform vec3 u_col[8];
+uniform vec3 u_acc;
+// Two lights of play that the place answers: xy on screen in pixels, z the reach in pixels; and their colours.
+uniform vec3 u_glow[2];
+uniform vec3 u_gcol[2];
+// Something that has just happened in play and that the place answers: xy on screen in pixels, z how far through
+// it is (0..1; negative for nothing), w how strong.
+uniform vec4 u_event;
+out vec4 o;
+
+// Hashes without a sine: the same on every chip, and cheap.
+float hash1(float n) { n = fract(n * 0.1031); n *= n + 33.33; n *= n + n; return fract(n); }
+float hash2(vec2 p) { vec3 q = fract(vec3(p.xyx) * 0.1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }
+float noise1(float x) { float i = floor(x), f = fract(x); return mix(hash1(i), hash1(i + 1.0), f * f * (3.0 - 2.0 * f)); }
+// A wave between 0 and 1 with period 1: what a sine is used for, without one.
+float wave(float x) { return abs(fract(x) - 0.5) * 2.0; }
+${body}
+void main() {
+  o = vec4(max(shade(gl_FragCoord.xy), 0.0), 1.0);
+}`;
+
+/**
+ * Scenery (3.0): the large plain shapes a place is made of. They go through a program of their own that does
+ * next to nothing, because they cover a great deal of the screen and need none of what the shape shader works
+ * out for every pixel (a distance field, a stroke, a glow). Same instances, same vertex shader.
+ *
+ *   48  a rectangle, `fill` at its top running to `line` at its foot, alpha included; edges softened over a pixel
+ *   49  a puff of light: `fill` added, strongest in the middle, gone at the edge
+ *   50  a rectangle of light: as 48, but added to what is behind it
+ *
+ * A rectangle thinner than a pixel is drawn fainter and not narrower, so a row of them does not flicker.
+ */
+export const SCENERY_FS = `#version 300 es
+precision highp float;
+in vec2 v_p;
+flat in vec2 v_size;
+flat in vec4 v_par;
+flat in vec4 v_fill;
+flat in vec4 v_line;
+uniform float u_px;
+out vec4 o;
+void main() {
+  if (v_par.x > 48.5 && v_par.x < 49.5) {
+    vec2 q = v_p / v_size;
+    float a = max(0.0, 1.0 - dot(q, q));
+    o = vec4(v_fill.rgb * (v_fill.a * a * a), 0.0);
+    return;
+  }
+  vec2 e = clamp((v_size - abs(v_p)) / u_px + 0.5, 0.0, 1.0) * min(vec2(1.0), 2.0 * v_size / u_px);
+  vec4 c = mix(v_line, v_fill, clamp(v_p.y / v_size.y * 0.5 + 0.5, 0.0, 1.0));
+  float a = c.a * e.x * e.y;
+  o = vec4(c.rgb * a, v_par.x > 49.5 ? 0.0 : a);
+}`;
+
 export const RIBBON_VS = `#version 300 es
 layout(location=0) in vec2 a_pos;
 layout(location=1) in vec3 a_owa;

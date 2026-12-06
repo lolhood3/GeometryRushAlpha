@@ -394,6 +394,43 @@ re-starts the music; `tests/music.test.ts` holds that.
 None of this has ears. A song can pass all of it and be dull or harsh; that
 takes the listening room and a person, and the game on a real device.
 
+## Scenes and the look room (3.0, in progress)
+
+In 3.0 a track is a place and not four colours: its own sky, things standing
+at several distances, a material for its solids, one light that everything is
+lit from, weather, and an arc that changes it with its song. So far **Genesis**
+has one ("First light": a still sea before sunrise); the others draw as they
+did. The direction, and what was built and measured, is `docs/VISUAL-3.0.md`.
+
+A scene lives in `src/game/scene/`. It only draws: collision and the runs are
+what they were. Every part of it has a switch, the quality settings take parts
+away (Low keeps the sky, the light and flat colours), and Reduced motion keeps
+the place and stops it moving.
+
+Add `?look` to the game's address for the **look room**: the game's own
+picture with its own run going through it, no sound, no save. Start at any
+part of the song, set the arc by hand, draw it at any setting with the scene
+or as it was before, switch each part off, and measure on the device in
+front of you: **Smoothness** plays the run with the scene and without in
+turns, **Cost** times one held frame every way and then without each part,
+**Copy results** puts it on the clipboard.
+
+```
+npm run look:check                 # the contract with play, measured on pictures
+npm run look:cost                  # what each part costs, by the look room's own buttons
+npm run look:cost -- --only cost --seconds 3
+npm run look:cost -- --size 844x390
+```
+
+Both need the development server running (`npm run dev`) and Chrome or
+Chromium (`CHROME_PATH`), and write to `look-report/`. `look:check` exits
+with 1 when a rule is broken: a hazard that reads worse with the scene than
+without, anything of the front layer in the lane or on the player, a scene
+that moves under Reduced motion. In a headless browser the picture is drawn
+by a software renderer, so `look:cost` ranks the parts against each other on
+that machine and says nothing about a graphics chip: that is what the look
+room on the device is for.
+
 ## Visual checks
 
 ```bash
@@ -425,6 +462,8 @@ screenshots.
 - `src/game/progression/` — save profile, key bindings (`keys.ts`), cosmetics, achievements, and the read-only views the Records screen is built from (`career.ts`, `achievementInfo.ts`).
 - `src/game/updates/` — the changelog behind Updates & News and the What's New notice.
 - `src/game/render/` — themes, camera, world, player and effects drawing.
+- `src/game/scene/` — the places of 3.0: what a scene is (`scene.ts`), and one file per track that has one (`genesis.ts`).
+- `src/look/` — the look room (`?look`).
 - `src/game/world/` — world streaming: the chunks of a track that are held ready to draw, and how far each piece is through being built or broken.
 - `src/game/dev/` — solver and verifier used by the tests and `npm run replays`, the checks behind `npm run level` (`check.ts`), and play-testing a document (`playtest.ts`).
 - `src/game/replay/` — run codes.

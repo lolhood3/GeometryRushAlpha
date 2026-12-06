@@ -143,6 +143,9 @@ export class Camera {
     this.breath = Math.max(this.breath, Math.max(0, Math.min(1, amount)));
   }
 
+  /** Where the camera stands when the player is on the ground and nothing moves it, in cells. */
+  get restY(): number { return this.viewH / 2 - this.groundMargin(); }
+
   /** How much of the track is in view ahead of a player at `px`, in cells. */
   ahead(px: number): number { return this.right - px; }
 

@@ -1,7 +1,7 @@
 import type { RGB } from './color.ts';
 import { RenderDiagnostics, glErrorName, type GpuInfo } from './diagnostics.ts';
 import { PIECE_VERTICES, ribbonMesh, VERTEX_FLOATS } from './ribbon.ts';
-import { BG_FS, BG_VS, LIT_FS, MAX_LIGHTS, RIBBON_FS, RIBBON_VS, SHAPE_FS, SHAPE_VS } from './shaders.ts';
+import { BG_FS, BG_VS, LIT_FS, MAX_LIGHTS, RIBBON_FS, RIBBON_VS, SCENERY_FS, SHAPE_FS, SHAPE_VS, SOLID_VS, skyFs, solidFs } from './shaders.ts';
 
 export const Shape = { Box: 0, Circle: 1, Tri: 2, Saw: 3, Blob: 4, Fade: 5, Block: 6, Hex: 7, Floor: 8 } as const;
 
@@ -11,6 +11,68 @@ export const Shape = { Box: 0, Circle: 1, Tri: 2, Saw: 3, Blob: 4, Fade: 5, Bloc
  * frame's lights, with a bevel round its rim that gives it relief. `Shape.Floor` is always lit.
  */
 export const Lit = 16;
+/**
+ * The parts of a scene's solid (3.0, see `SOLID_VS`): its front, the faces that run back from it, and its picture
+ * in what lies below. They are drawn by the scene's own program. With no scene, or with its solids switched off,
+ * the front is an ordinary lit block and the rest is not drawn at all.
+ */
+export const Solid = { Front: 32, Top: 33, Under: 34, Left: 35, Right: 36, Mirror: 37 } as const;
+
+/**
+ * Scenery (3.0, see `SCENERY_FS`): a rectangle whose colour runs from `fill` at its top to `line` at its foot, a
+ * puff of light, and a rectangle of light. For the plain shapes of a place; they cost a fraction of what a shape does.
+ */
+export const Scenery = { Rect: 48, Puff: 49, Glint: 50 } as const;
+
+/** What a scene gives the renderer: the GLSL of its sky, of what lies under its track, and of the material its solids are made of. */
+export interface SceneSource {
+  id: string;
+  /** Above the horizon. Defines `vec3 shade(vec2 fc)`. See `skyFs`. */
+  sky: string;
+  /** Below the horizon. Defines `vec3 shade(vec2 fc)`. See `skyFs`. */
+  under: string;
+  /** Defines `front`, `face` and `mirror`. See `solidFs`. */
+  material: string;
+}
+
+/** What the sky of a scene is told each frame. See `skyFs` for what each means. */
+export interface SkyParams {
+  time: number;
+  /** Device pixels in a cell of the track. */
+  cell: number;
+  /** The scene's horizon, in device pixels from the bottom. */
+  horizon: number;
+  /** How far the track has gone by, in device pixels. */
+  scroll: number;
+  /** What the scene has come to: four numbers that are the scene's own. */
+  state: Float32Array;
+  pulse: number;
+  level: number;
+  /** The whole sky, or its plain form (the Low setting). */
+  full: boolean;
+  /** The scene's light on screen: x, y in device pixels from the bottom left, and its radius. */
+  sun: Float32Array;
+  /** The scene's colours for this frame: eight for the sky and eight for what is under the track, three numbers each. */
+  col: Float32Array;
+  ucol: Float32Array;
+  acc: RGB;
+  /** Two lights of play: x, y, reach in device pixels each; and their colours. A reach of 0 is no light. */
+  glow: Float32Array;
+  gcol: Float32Array;
+  /** Something that has just happened: x, y in device pixels, how far through it is (negative: nothing), how strong. */
+  event: Float32Array;
+}
+
+interface SkyPass { prog: WebGLProgram; u: Record<string, WebGLUniformLocation | null> }
+interface SceneProgram {
+  /** The sky and what is under the track, whole; then the same two in their plain form. */
+  passes: SkyPass[];
+  solid: WebGLProgram;
+  /** Uniforms of the solids (`m_`). */
+  u: Record<string, WebGLUniformLocation | null>;
+}
+const SKY_UNIFORMS = ['u_res', 'u_time', 'u_cell', 'u_horizon', 'u_scroll', 'u_state', 'u_mood', 'u_sun', 'u_col', 'u_acc', 'u_glow', 'u_gcol', 'u_event'];
+const SOLID_UNIFORMS = ['u_cam', 'u_px', 'u_vp', 'u_light', 'u_lcol', 'u_nl', 'u_key', 'u_keycol', 'u_detail'];
 /** Changes of material one batch holds before it has to be drawn. */
 const MAX_RUNS = 64;
 
@@ -118,6 +180,44 @@ export class Renderer {
   /** Where each run of one material starts in the batch, and whether it is lit. */
   private readonly runStart = new Int32Array(MAX_RUNS + 1);
   private readonly runLit = new Uint8Array(MAX_RUNS);
+  /** The scene whose programs are in use, or null: then there is no scene and everything is drawn as before 3.0. */
+  private scene: SceneProgram | null = null;
+  private readonly scenes = new Map<string, SceneProgram | null>();
+  /** False to draw a scene's solids as ordinary lit blocks, without faces or material. */
+  solids = true;
+  /** 1 for the surface of the scene's material, 0 for its flat colour. */
+  surface = 1;
+  /** Solid instances (fronts, faces, pictures) in the last frame. */
+  lastSolid = 0;
+  /** Draw calls of the last frame, the sky and the ribbons included. */
+  lastCalls = 0;
+  private frameSolid = 0;
+  private frameCalls = 0;
+  /** Scenery instances in the last frame. */
+  lastScenery = 0;
+  private frameScenery = 0;
+  /**
+   * Set to time what the graphics chip spends on each frame, where the browser lets a page ask (the look room
+   * does; the game never does). `gpuMs` is then the latest answer, a few frames old, or -1 while there is none.
+   * `gpuTimer` says whether this device can be asked at all.
+   */
+  timeGpu = false;
+  gpuMs = -1;
+  private timerExt: { TIME_ELAPSED_EXT: number; GPU_DISJOINT_EXT: number } | null | undefined;
+  private readonly queries: WebGLQuery[] = [];
+  private openQuery: WebGLQuery | null = null;
+  /** The point faces run back towards, in the world, and how far towards it they go. */
+  private readonly vanish = new Float32Array([0, 0, 0.05]);
+  /** The scene's light: where it is in the world, its strength, and its colour. */
+  private readonly key = new Float32Array([0, 0, 0, 0]);
+  private readonly keyCol = new Float32Array([1, 1, 1]);
+  private sceneryProg!: WebGLProgram;
+  /**
+   * The two foremost lights of the last frame: x, y, reach in the world, then their colour, six numbers each. The
+   * sky is drawn before the track says what shines, so what the place shows of play's lights is a frame old: a
+   * soft pool of light a sixtieth of a second late. A reach of 0 is no light.
+   */
+  readonly lastLights = new Float32Array(12);
   private runCount = 0;
   /** The instance the vertex array's instance attributes are pointed at. */
   private pointed = 0;
@@ -218,12 +318,18 @@ export class Renderer {
 
   private setup(): void {
     const gl = this.gl;
+    this.timerExt = undefined; this.queries.length = 0; this.openQuery = null; this.gpuMs = -1;
+    // Programs of a scene belonged to the old context, if there was one: they are built again when asked for.
+    this.scenes.clear();
+    this.scene = null;
     this.shapeProg = link(gl, SHAPE_VS, SHAPE_FS);
     this.ribbonProg = link(gl, RIBBON_VS, RIBBON_FS);
     this.bgProg = link(gl, BG_VS, BG_FS);
     const loc = (p: WebGLProgram, name: string, key = name) => { this.u[key] = gl.getUniformLocation(p, name); };
     loc(this.shapeProg, 'u_cam', 's_cam'); loc(this.shapeProg, 'u_px', 's_px');
     this.litProg = link(gl, SHAPE_VS, LIT_FS);
+    this.sceneryProg = link(gl, SHAPE_VS, SCENERY_FS);
+    loc(this.sceneryProg, 'u_cam', 'y_cam'); loc(this.sceneryProg, 'u_px', 'y_px');
     loc(this.litProg, 'u_cam', 'l_cam'); loc(this.litProg, 'u_px', 'l_px');
     loc(this.litProg, 'u_light', 'l_light'); loc(this.litProg, 'u_lcol', 'l_lcol'); loc(this.litProg, 'u_nl', 'l_nl'); loc(this.litProg, 'u_env', 'l_env');
     loc(this.ribbonProg, 'u_cam', 'r_cam'); loc(this.ribbonProg, 'u_color', 'r_color'); loc(this.ribbonProg, 'u_core', 'r_core');
@@ -298,8 +404,142 @@ export class Renderer {
     this.frameLit = 0;
     this.frameRuns = 0;
     this.frameLate = 0;
+    this.frameSolid = 0;
+    this.frameCalls = 0;
+    this.frameScenery = 0;
     this.litDrawn = false;
     this.lightCount = 0;
+  }
+
+  /**
+   * Chooses the scene whose sky and material are drawn, building its programs the first time (some milliseconds:
+   * call it when a track is entered, not in a frame). Both forms of the sky are built then, so that a change of
+   * setting in the middle of a run builds nothing. Null for no scene. Returns false when the scene's programs
+   * could not be built: the renderer then has no scene, says why in its diagnostics, and draws as before 3.0.
+   */
+  useScene(src: SceneSource | null): boolean {
+    if (!src) { this.scene = null; return true; }
+    let sc = this.scenes.get(src.id);
+    if (sc === undefined) {
+      const gl = this.gl;
+      try {
+        const passes: SkyPass[] = [];
+        for (const full of [true, false]) {
+          for (const body of [src.sky, src.under]) {
+            const prog = link(gl, BG_VS, skyFs(body, full));
+            const u: Record<string, WebGLUniformLocation | null> = {};
+            for (const n of SKY_UNIFORMS) u[n.slice(2)] = gl.getUniformLocation(prog, n);
+            passes.push({ prog, u });
+          }
+        }
+        const solid = link(gl, SOLID_VS, solidFs(src.material));
+        const u: Record<string, WebGLUniformLocation | null> = {};
+        for (const n of SOLID_UNIFORMS) u['m_' + n.slice(2)] = gl.getUniformLocation(solid, n);
+        sc = { passes, solid, u };
+      } catch (err) {
+        this.diag.note('error', `scene ${src.id}: ${err instanceof Error ? err.message : String(err)}`);
+        sc = null;
+      }
+      this.scenes.set(src.id, sc);
+    }
+    this.scene = sc;
+    return sc !== null;
+  }
+
+  /** Whether this device lets a page time its graphics chip. */
+  get gpuTimer(): boolean {
+    if (this.timerExt === undefined) this.timerExt = this.gl.getExtension('EXT_disjoint_timer_query_webgl2') as { TIME_ELAPSED_EXT: number; GPU_DISJOINT_EXT: number } | null;
+    return this.timerExt !== null;
+  }
+
+  /**
+   * Call before the first `begin` of a frame and `timerEnd` after its last `end`: with `timeGpu` set, and where the
+   * device allows it, everything drawn between the two is timed.
+   */
+  timerBegin(): void {
+    if (!this.timeGpu || this.openQuery !== null || this.lost || !this.gpuTimer) return;
+    const gl = this.gl;
+    const ext = this.timerExt!;
+    const q = this.queries;
+    // A disjoint means the timings since the last look are worthless (the chip changed speed, or was taken away).
+    const broken = gl.getParameter(ext.GPU_DISJOINT_EXT) as boolean;
+    while (q.length > 0 && (broken || gl.getQueryParameter(q[0], gl.QUERY_RESULT_AVAILABLE))) {
+      const done = q.shift()!;
+      if (!broken) this.gpuMs = (gl.getQueryParameter(done, gl.QUERY_RESULT) as number) / 1e6;
+      gl.deleteQuery(done);
+    }
+    if (q.length < 8) {
+      this.openQuery = gl.createQuery();
+      if (this.openQuery) gl.beginQuery(ext.TIME_ELAPSED_EXT, this.openQuery);
+    }
+  }
+
+  timerEnd(): void {
+    if (!this.openQuery) return;
+    this.gl.endQuery(this.timerExt!.TIME_ELAPSED_EXT);
+    this.queries.push(this.openQuery);
+    this.openQuery = null;
+  }
+
+  /** True when a scene's programs are in use. */
+  get hasScene(): boolean { return this.scene !== null; }
+
+  /**
+   * The sky of the scene in use and what lies under its track: two passes that meet at the scene's horizon and
+   * cover the screen between them. Does nothing without a scene: draw `background` then.
+   */
+  sky(p: SkyParams): void {
+    const sc = this.scene;
+    if (!sc) return;
+    const gl = this.gl;
+    const split = Math.max(0, Math.min(this.height, Math.round(p.horizon)));
+    gl.bindVertexArray(this.bgVao);
+    gl.disable(gl.BLEND);
+    gl.enable(gl.SCISSOR_TEST);
+    for (let half = 0; half < 2; half++) {
+      const upper = half === 0;
+      if (upper ? split >= this.height : split <= 0) continue;
+      const pass = sc.passes[(p.full ? 0 : 2) + half];
+      const u = pass.u;
+      gl.useProgram(pass.prog);
+      gl.scissor(0, upper ? split : 0, this.width, upper ? this.height - split : split);
+      gl.uniform2f(u.res, this.width, this.height);
+      gl.uniform1f(u.time, p.time);
+      gl.uniform1f(u.cell, p.cell);
+      gl.uniform1f(u.horizon, p.horizon);
+      gl.uniform1f(u.scroll, p.scroll);
+      gl.uniform4fv(u.state, p.state);
+      gl.uniform2f(u.mood, p.pulse, p.level);
+      gl.uniform3fv(u.sun, p.sun);
+      gl.uniform3fv(u.col, upper ? p.col : p.ucol);
+      gl.uniform3f(u.acc, p.acc[0], p.acc[1], p.acc[2]);
+      gl.uniform3fv(u.glow, p.glow);
+      gl.uniform3fv(u.gcol, p.gcol);
+      gl.uniform4fv(u.event, p.event);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      this.frameCalls++;
+    }
+    gl.disable(gl.SCISSOR_TEST);
+    gl.enable(gl.BLEND);
+  }
+
+  /**
+   * Where the faces of solids run back to: the world point the eye looks at, and how far towards it a face goes
+   * (0.05 is a twentieth of the way). Holds for what is queued after it.
+   */
+  setVanish(x: number, y: number, depth: number): void {
+    const v = this.vanish;
+    if (v[0] === x && v[1] === y && v[2] === depth) return;
+    this.flush();
+    v[0] = x; v[1] = y; v[2] = depth;
+  }
+
+  /** The scene's light for this frame: where it stands in the world, how strong it is (0..1), and its colour. */
+  setKey(x: number, y: number, strength: number, c: RGB, time: number): void {
+    this.flush();
+    const k = this.key;
+    k[0] = x; k[1] = y; k[2] = strength; k[3] = time;
+    this.keyCol[0] = c[0]; this.keyCol[1] = c[1]; this.keyCol[2] = c[2];
   }
 
   /**
@@ -352,6 +592,7 @@ export class Renderer {
     gl.uniform3f(u.u_acc2, p.acc2[0], p.acc2[1], p.acc2[2]);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     gl.enable(gl.BLEND);
+    this.frameCalls++;
   }
 
   /**
@@ -369,7 +610,18 @@ export class Renderer {
     fill: number, line: number, stroke = 0, glowR = 0, glowS = 0, p1 = 0,
   ): void {
     let lit = 0;
-    if (shape >= Shape.Floor) {
+    if (shape >= Scenery.Rect) {
+      lit = 3;
+    } else if (shape >= Solid.Front) {
+      // A solid of a scene. Without the scene's program its front is an ordinary lit block and nothing else of it is drawn.
+      if (this.scene && this.solids) {
+        lit = 2;
+      } else {
+        if (shape !== Solid.Front) return;
+        shape = Shape.Block + Lit;
+      }
+    }
+    if (lit === 0 && shape >= Shape.Floor) {
       // Lit material. With nothing to light it by it is an ordinary box or block, drawn by the ordinary shader.
       const floor = shape === Shape.Floor;
       if (floor ? this.floorGrid || this.lighting : this.lighting) {
@@ -427,11 +679,40 @@ export class Renderer {
     const sx = (2 * this.camScale) / this.width, sy = (2 * this.camScale) / this.height;
     const runs = this.runCount;
     this.runStart[runs] = count;
-    let plainSet = false, litSet = false;
+    let plainSet = false, litSet = false, solidSet = false, scenerySet = false;
     for (let k = 0; k < runs; k++) {
       const first = this.runStart[k];
       const n = this.runStart[k + 1] - first;
-      if (this.runLit[k] !== 0) {
+      if (this.runLit[k] === 3) {
+        gl.useProgram(this.sceneryProg);
+        if (!scenerySet) {
+          scenerySet = true;
+          gl.uniform4f(u.y_cam, this.camX, this.camY, sx, sy);
+          gl.uniform1f(u.y_px, 1 / this.camScale);
+        }
+        this.frameScenery += n;
+      } else if (this.runLit[k] === 2) {
+        const sc = this.scene!;
+        const m = sc.u;
+        gl.useProgram(sc.solid);
+        if (!solidSet) {
+          solidSet = true;
+          gl.uniform4f(m.m_cam, this.camX, this.camY, sx, sy);
+          gl.uniform1f(m.m_px, 1 / this.camScale);
+          gl.uniform3fv(m.m_vp, this.vanish);
+          const lights = this.lighting ? this.lightCount : 0;
+          gl.uniform1i(m.m_nl, lights);
+          if (lights > 0) {
+            gl.uniform4fv(m.m_light, this.lightPos);
+            gl.uniform3fv(m.m_lcol, this.lightCol);
+          }
+          gl.uniform4fv(m.m_key, this.key);
+          gl.uniform3fv(m.m_keycol, this.keyCol);
+          gl.uniform2f(m.m_detail, this.surface, this.pulse);
+          this.litDrawn = true;
+        }
+        this.frameSolid += n;
+      } else if (this.runLit[k] !== 0) {
         gl.useProgram(this.litProg);
         if (!litSet) {
           litSet = true;
@@ -461,6 +742,7 @@ export class Renderer {
     this.point(0);
     this.frameInstances += count;
     this.frameRuns += runs;
+    this.frameCalls += runs;
     this.count = 0;
     this.runCount = 0;
   }
@@ -484,6 +766,7 @@ export class Renderer {
     gl.uniform4f(this.u.r_color, color[0], color[1], color[2], alpha);
     gl.uniform1f(this.u.r_core, core);
     gl.drawArrays(gl.TRIANGLES, 0, o / VERTEX_FLOATS);
+    this.frameCalls++;
   }
 
   end(): void {
@@ -491,6 +774,22 @@ export class Renderer {
     this.lastInstances = this.frameInstances;
     this.lastLit = this.frameLit;
     this.lastRuns = this.frameRuns;
+    this.lastSolid = this.frameSolid;
+    this.lastScenery = this.frameScenery;
+    // The two lights of highest rank, for the next frame's sky.
+    let a = -1, b = -1;
+    for (let i = 0; i < this.lightCount; i++) {
+      if (a < 0 || this.lightRank[i] > this.lightRank[a]) { b = a; a = i; } else if (b < 0 || this.lightRank[i] > this.lightRank[b]) b = i;
+    }
+    const ll = this.lastLights;
+    for (let k = 0; k < 2; k++) {
+      const i = k === 0 ? a : b;
+      const o = k * 6;
+      if (i < 0) { ll.fill(0, o, o + 6); continue; }
+      ll[o] = this.lightPos[i * 4]; ll[o + 1] = this.lightPos[i * 4 + 1]; ll[o + 2] = this.lightPos[i * 4 + 2];
+      ll[o + 3] = this.lightCol[i * 3]; ll[o + 4] = this.lightCol[i * 3 + 1]; ll[o + 5] = this.lightCol[i * 3 + 2];
+    }
+    this.lastCalls = this.frameCalls;
     this.lateLights = this.frameLate;
   }
 }

@@ -152,7 +152,7 @@ const watch = (page, share = 0) => page.evaluate((share) => {
   if (share > 0) Object.defineProperty(g.budget, 'share', { configurable: true, get: () => share });
   const W = window.__rg = {
     frames: 0, glErrors: 0, glErrorNames: [], late: 0, covered: 0, wrongLighting: 0, wrongGrid: 0, unsafe: 0, noChunk: 0, created: 0, worst: '',
-    litFrames: 0, lightFrames: 0, lightsSum: 0, lightsMax: 0, litSum: 0, runsMax: 0, callsSum: 0, callsMax: 0, instSum: 0, instMax: 0, partsMax: 0,
+    litFrames: 0, lightFrames: 0, lightsSum: 0, lightsMax: 0, litSum: 0, sceneFrames: 0, runsMax: 0, callsSum: 0, callsMax: 0, instSum: 0, instMax: 0, partsMax: 0,
     dtSum: 0, dtMax: 0, shareMin: 1, attempts: new Set(), heap0: performance.memory?.usedJSHeapSize ?? 0, calls: 0,
   };
   for (const k of ['createBuffer', 'createTexture', 'createVertexArray', 'createProgram', 'createShader', 'createFramebuffer']) { const o = gl[k].bind(gl); gl[k] = (...a) => { W.created++; return o(...a); }; }
@@ -176,7 +176,10 @@ const watch = (page, share = 0) => page.evaluate((share) => {
     W.dtSum += dt; if (W.frames > 3 && dt > W.dtMax) W.dtMax = dt;
     W.callsSum += calls; if (calls > W.callsMax) W.callsMax = calls;
     W.instSum += r.lastInstances; if (r.lastInstances > W.instMax) W.instMax = r.lastInstances;
-    W.litSum += r.lastLit; if (r.lastLit > 0) W.litFrames++;
+    // Surfaces that take light: the lit shapes, and in a scene (3.0) its solids, which are lit by the scene's own light.
+    const lit = r.lastLit + (r.lastSolid ?? 0);
+    W.litSum += lit; if (lit > 0) W.litFrames++;
+    if (g.sceneNow?.on) W.sceneFrames++;
     W.lightsSum += r.lightCount; if (r.lightCount > W.lightsMax) W.lightsMax = r.lightCount; if (r.lightCount > 0) W.lightFrames++;
     if (r.lastRuns > W.runsMax) W.runsMax = r.lastRuns;
     if (g.particles.count > W.partsMax) W.partsMax = g.particles.count;
@@ -254,7 +257,10 @@ function run(id, label, size, settings, share, expect) {
       if (expect.lights === false && m.lightFrames > 0) bad.push(`lights on ${m.lightFrames} frames of a configuration without lighting`);
       if (expect.lit === true && m.litFrames < m.frames * 0.9) bad.push(`lit surfaces on only ${m.litFrames} of ${m.frames} frames`);
       if (expect.lit === false && m.litFrames > 0) bad.push(`lit surfaces on ${m.litFrames} frames of a configuration without them`);
-      if (m.runsMax > 8) bad.push(`${m.runsMax} changes of material in one frame`);
+      // A track with a scene has more kinds of thing in a frame, and each of its distances is drawn with its own
+      // camera, which is a draw of its own: 12 were counted on Genesis at High when the limit was set.
+      const runsLimit = m.sceneFrames > 0 ? 14 : 8;
+      if (m.runsMax > runsLimit) bad.push(`${m.runsMax} changes of material in one frame (limit ${runsLimit})`);
       return { bad, info: line(m) };
     } finally { await browser.close(); }
   });
@@ -319,15 +325,21 @@ for (const id of tracks) {
           };
           const free = () => { for (const k of ['lighting', 'floorGrid']) Object.defineProperty(r, k, { configurable: true, writable: true, enumerable: true, value: true }); };
           const shape = r.shape;
-          /** The lit rectangles of the frame, in pixels: where lighting is allowed to change the picture. */
+          /**
+           * The lit rectangles of the frame, in pixels: where lighting is allowed to change the picture. In a scene
+           * (3.0) these are the lit shapes and the scene's solids, not its scenery (48 and up), and also everything
+           * under the scene's horizon: what lies under the track takes the light of play, by design.
+           */
           let mask = null;
+          let horizon = -1;
+          const sky = r.sky;
           const draw = (mode) => {
             if (mode === 'single') r.shape = (...a) => { shape.apply(r, a); r.flush(); };
             else if (mode === 'mask') {
               mask = new Uint8Array(w * h);
               r.shape = (...a) => {
                 const [sh, x, y, hw, hh, rot] = a;
-                if (sh >= 8) {
+                if (sh >= 8 && sh < 48) {
                   const c = Math.abs(Math.cos(rot)), s = Math.abs(Math.sin(rot));
                   const ex = hw * c + hh * s, ey = hw * s + hh * c;
                   const x0 = Math.max(0, Math.floor((x - ex - r.camX) * r.camScale + w / 2) - 2), x1 = Math.min(w - 1, Math.ceil((x + ex - r.camX) * r.camScale + w / 2) + 2);
@@ -336,9 +348,15 @@ for (const id of tracks) {
                 }
                 shape.apply(r, a);
               };
+              r.sky = (p) => { horizon = p.horizon; sky.call(r, p); };
             }
             g.render(...window.__last);
             delete r.shape;
+            if (mode === 'mask') {
+              delete r.sky;
+              // Rows are counted from the bottom, as the pixels read back are.
+              if (horizon > 0) mask.fill(1, 0, Math.min(h, Math.ceil(horizon) + 1) * w);
+            }
             const px = new Uint8Array(w * h * 4);
             gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, px);
             return px;
@@ -373,7 +391,7 @@ for (const id of tracks) {
           free();
           let lit = 0; for (let i = 0; i < mask.length; i++) lit += mask[i];
           const out = {
-            beat: g.sim.beat, lights: 0, litShare: lit / mask.length,
+            beat: g.sim.beat, lights: 0, litShare: lit / mask.length, scene: horizon > 0,
             repeat: diff(full, again, false), single: diff(full, single, false),
             nolightOut: diff(full, nolight, true), plainOut: diff(full, plain, true),
             nolightIn: diff(full, nolight, false), plainIn: diff(nolight, plain, false),
@@ -394,8 +412,10 @@ for (const id of tracks) {
           if (res.wideIn.n === 0) bad.push(`${at}: ${res.lights} lights changed nothing on the lit surfaces, even reaching four times as far`);
           else reach = ` (no light reaches a lit surface here; reaching four times as far they change ${res.wideIn.n} px)`;
         }
-        if (res.litShare > 0.03 && res.plainIn.n === 0) bad.push(`${at}: the floor grid changed nothing`);
-        notes.push(`${at}: ${res.lights} lights, lit surfaces ${(res.litShare * 100).toFixed(0)}% of the screen, lighting changes ${res.nolightIn.n} px${reach}, grid ${res.plainIn.n} px`);
+        // A scene has what lies under its track in place of the grid floor: there is no grid to change anything.
+        if (!res.scene && res.litShare > 0.03 && res.plainIn.n === 0) bad.push(`${at}: the floor grid changed nothing`);
+        if (res.scene && res.plainIn.n !== 0) bad.push(`${at}: in a scene, the floor grid changed ${res.plainIn.n} pixels`);
+        notes.push(`${at}: ${res.lights} lights, lit surfaces ${(res.litShare * 100).toFixed(0)}% of the screen, lighting changes ${res.nolightIn.n} px${reach}, ${res.scene ? 'a scene, no grid' : `grid ${res.plainIn.n} px`}`);
         await page.evaluate(() => window.__gr.render(...window.__last));
         await page.screenshot({ path: join(outDir, 'frames', `${id}-${String(beat).padStart(3, '0')}.png`) });
       }

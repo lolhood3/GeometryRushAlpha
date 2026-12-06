@@ -1,6 +1,11 @@
 # Geometry Rush 3.0 — visual direction: audit and proposal
 
-Status: **proposal, 2026-12-06. Nothing in it is built.** It answers the owner's
+Status: **approved by the owner on 2026-12-06** (direction, all six places,
+the engine work, the look room). **Genesis is built**: see section 6, which
+also lists where the build departs from sections 3 and 4. The other five are
+not begun. Sections 1 to 5 are the proposal as it was approved, unchanged.
+
+It answers the owner's
 finding that after M1–M4 the game "still resembles Geometry Rush 2.6 with
 additional lighting, a perspective floor and slightly improved glow".
 
@@ -475,3 +480,217 @@ Musical approval of M4 is still open and is separate from this.
   are described and not drawn.
 - **Whether the game can draw these at speed is not known.** That is what
   section 4 is for.
+
+---
+
+## 6. Genesis, as built
+
+Built on the approval of 2026-12-06: the scene foundation, Genesis complete
+with its arc, a switch for every part, and the look room. The other tracks
+still draw as they did. Layouts, collision and the music are untouched.
+
+![Genesis: 2.6.0, before scenes, the proposal, and the game as built](visual-3.0/built-genesis.jpg)
+
+The fourth picture is the game, in play, at the moment the other three show
+(nine beats into the first drop). Below: the arc through the song, and the
+Medium and Low settings.
+
+![Genesis as built: four moments of the song, then Medium and Low](visual-3.0/built-genesis-arc.jpg)
+
+**Every figure below is from headless Chromium on a software renderer
+(SwiftShader), 1366 × 768. None says what a Chromebook or a phone does.**
+That is what the look room is for, and it has not been opened on either yet.
+
+### 6.1 What is there
+
+| # | Built | Where |
+|---|---|---|
+| S1 | A scene is an object with three calls (`back`, `track`, `front`), its GLSL, and a state worked out from the song's arc. Tracks without one draw as before. | `src/game/scene/scene.ts`, `index.ts` |
+| S2 | Genesis's own sky: night to day in four bands, the sun with its light, the far shore, haze on the horizon. Stars are drawn as shapes. | `scene/genesis.ts` (`SKY`), `skyFs` |
+| S3 | Two rows of standing stones at their own distances, each stone with a lit edge on the sun's side, a side face, some with a loose piece and a window; mist on the water. | `genesis.ts` (`stones`, `back`) |
+| S4 | Solids with a top, an underside and sides that run back to a vanishing point, in the scene's material (glass: bright top edge, joins between panes, a sheen). | `SOLID_VS`, `solidFs`, `world.ts` |
+| S5 | One sun: the sky draws it, stones and solids are lit from where it stands, and it rises with the song. | `renderer.setKey`, `genesis.ts` |
+| S6 | The sea in place of the grid floor: a deck of glass over water, the slabs' broken reflections, the sun's road, the pools the player's lights put on the water. Pits are gaps with the sea under them. | `genesis.ts` (`UNDER`), `world.ts` |
+| S7 | Motes of light rising, placed by number and clock: nothing is stored, and the count follows the tier and the frame budget. | `genesis.ts` (`back`) |
+| S8 | Seven large soft motes near the eye, kept out of the lane and off the player by `clearOfLane`. | `genesis.ts` (`front`) |
+| S9 | The arc: 0 to 1 from the song's sections (`arcOf`), driving how light it is, how high the sun stands and how warm the horizon is. | `scene.ts`, `genesisState` |
+| S10 | Each distance takes its own share of the camera's movement, along the track and up, and of its shake. | `genesis.ts` (`layer`) |
+
+The arc of Genesis, from its 128 beats: night and stars with no sun in the
+intro; the horizon warms through the first build; the sun breaks the horizon
+as the first drop lands (arc 0.25 at beat 38); it holds through the break
+(0.51 at beat 69); it is up, with the stars gone, in the last drop (0.87 at
+beat 114). A landing sends a ring across the water; loose pieces of stone
+settle on each bar.
+
+### 6.2 Where it departs from the proposal
+
+- **Two sky programs, not one.** The sky and what is under the track are
+  separate programs that meet at the horizon, so that neither pays for the
+  other. Each has a plain form for Low, built as its own program.
+- **A third program for scenery.** Stones, mist, motes, stars and the sun's
+  road go through a shader of a dozen lines (`SCENERY_FS`), not the shape
+  shader. This was not in section 3 and came out of measuring: see 6.4.
+- **A dark keyline under every hazard** in a scene (a tenth of a cell, darker
+  as the sky gets lighter). It is not a switch: it is what keeps the second
+  rule of section 2.2 true against a bright sky. Drawing only; the hazard's
+  collision box is what it was.
+- **S10 is the parallax only.** Camera roll and section framing were not
+  needed by Genesis and are not built.
+- **Not built:** flashes (Genesis has none). Moving platforms get faces in a
+  scene, but Genesis has none on its present layout, so that has not been
+  seen on screen.
+
+### 6.3 The contract with play, checked
+
+`npm run look:check` plays Genesis in the look room and measures pictures.
+Last run, all passed:
+
+| Rule (section 2.2) | How it is checked | Result |
+|---|---|---|
+| Hazards read no worse than before | Stroke of each spike against what is just outside it, same frame with the scene and without, 17 frames across all six parts, and again with the sky forced to its brightest | 16 spikes; lowest contrast 1.89 with the scene, 1.56 without; none lower with the scene |
+| Nothing in front covers play | Pixels the front layer changes, against the lane and the player's box, three frames | 47 626 pixels drawn, 0 in the lane or on the player |
+| Reduced motion keeps the place and stops it | A held frame with the clock pushed on 5.3 s, scene against no scene | 14 of 14 parts drawn; 7 pixels changed by the scene alone (75 403 with motion allowed) |
+| Low stays cheap | Instances and draw calls per tier | High 394 and 13; Medium 294 and 11; Low 81 and 6; Low before scenes 44 and 4 |
+
+Also in `npm test` (17 tests in `tests/scene.test.ts` and
+`tests/scene-still.test.ts`): the arc and the sun are monotonic where they
+should be; the front motes stay clear of the lane and the player at four
+screen sizes; the same frame draws the same thing; under Reduced motion the
+clock moves nothing; each switch removes its part; Low draws less than Medium
+and Medium less than High; the plain form of the sky uses none of the costly
+functions. The golden runs are unchanged (collision is untouched).
+
+Not checked by a program: that danger owns its colour. The sky's rose and the
+motes' magenta are in the same quarter of the wheel as the hazard red, though
+far less saturated. It reads clearly in the pictures here; it should be
+looked at on a real screen.
+
+### 6.4 Cost, measured here
+
+`npm run look:cost` presses the look room's own two buttons, so the method is
+the same here and on a device.
+
+**First measurement, as first written:** High with the scene cost 178 ms a
+frame against 116 ms before scenes (+54%), and Low 136 ms against 99 ms
+(+38%). Both broke the limits of section 4. The scene sky alone was 31 ms.
+
+**What was changed because of it:**
+
+1. Colours that are the same for the whole frame are mixed on the processor
+   and handed over, instead of being mixed again for every pixel.
+2. The sky and the sea became two programs (6.2), and the plain form a
+   program of its own with no `exp`, `sin`, `sqrt` or noise in it.
+3. Stones, mist and motes left the shape shader for the scenery shader.
+4. Stars and the sun's road became a couple of hundred small shapes instead
+   of being worked out for every pixel of the screen. (The gain from this one
+   was about 5 ms, which is no more than the noise here.)
+5. `exp` and `sin` in the glass and its reflection were replaced by cheaper
+   curves of the same shape.
+
+**After, one held frame of the first drop, 3 s × 2 each in turns:**
+
+| Drawn as | ms a frame | Against the same before scenes |
+|---|---|---|
+| High, scene | 97.6 | −18% (119.3) |
+| High, as 2.6 drew | 113.3 | |
+| Medium, scene | 92.1 | −21% (117.2) |
+| Low, scene | 64.6 | −34% (98.0) |
+
+| Part switched off alone, at High | Worth |
+|---|---|
+| Sky detail (stars, far shore, sun's road) | 12.0 ms, 12% |
+| Solid faces | 11.9 ms, 12% |
+| Reflections | 10.7 ms, 11% |
+| Middle layer | 5.7 ms, 6% |
+| Far layer | 5.4 ms, 6% |
+| Weather | 4.8 ms, 5% |
+| Mist, front layer, key light, surface, arc, camera depth | 2 to 5 ms each |
+| Scene sky, against the backdrop it replaces | −24.6 ms: the old backdrop is the dearer of the two |
+
+Two parts that cost nothing per pixel (the arc, the camera's depth) measure
+3 to 5 ms, so that is the size of the noise: only the first three lines are
+certainly real.
+
+**The run as played from the first drop, in turns:** middle frame 99 ms with
+the scene, 122 ms before scenes. **Against the real 2.6.0** (commit
+`2ce61f8`, the same reference run, beats 34 to 62): 2.6.0 133 ms, this tree
+117 ms, 12.5% less.
+
+**Against the limits of section 4:**
+
+- *High no more than 15% over today's tree:* met; it is under it.
+- *Low costs no more than today's Low:* met.
+- *Any one switch worth more than 5% is argued for or cut:* three are, and
+  two are on the line. They are kept, for the owner to overrule: sky detail,
+  the faces and the reflections are most of what makes this a place and not
+  a backdrop; each is already dropped at a lower tier (reflections and sky
+  detail at Low, the middle layer at Medium); and the whole frame is cheaper
+  than the one it replaces.
+- *60 frames a second on the owner's devices at the tier the device runs:*
+  **not known.** Nothing here can say.
+
+A caution about the software renderer in particular: it charges for every
+pixel a shader touches and almost nothing else, so it rewards exactly the
+changes made above. A graphics chip may find the old backdrop cheap and
+blending dear, and rank the parts differently.
+
+### 6.5 The look room
+
+Add `?look` to the game's address. It runs the game's own picture with its
+own run going through it, with no sound and no save.
+
+- **View:** the track; hold the frame; Reduced motion; start at any of the
+  song's parts; let the arc follow the song or set it by hand.
+- **Drawn as:** High, Medium or Low with the scene; each of them as it was
+  before scenes; and High as 2.6 drew it.
+- **Parts of the scene:** a switch for each of S2 to S10's parts (14).
+- **This device:** frame time, instances, draw calls and, where the browser
+  offers it, time on the graphics chip. **Smoothness** plays the run from the
+  first drop, scene against no scene in turns, and reports the middle frame,
+  the worst 1% and the share over 25 ms. **Cost** holds one frame and times
+  every way of drawing it, then the scene without each part. **Copy** puts
+  the results on the clipboard.
+
+What is wanted from the Chromebook and the phone: Smoothness and Cost at the
+setting the device normally runs, copied back. Until then no cost in this
+section is a device's.
+
+### 6.6 The regression pass
+
+`npm run regress`: 42 checks. 41 passed as they stood or with the first two
+changes below; the held frames of Genesis failed on rules written for the
+grid floor, and passed once those rules were given their meaning in a scene
+(the five held-frame checks were then run again: all passed). Every
+reference run still clears at the same step with the same objects used, on
+every track and setting.
+
+Three rules were written for the renderer as it was and now say the same
+thing of a scene:
+
+- *Lit surfaces on nine frames in ten* counts a scene's solids, which take
+  the scene's light, as lit.
+- *No more than 8 changes of material in a frame* is 14 on a track with a
+  scene: each distance is drawn with its own camera, which is a draw of its
+  own, and 12 were counted on Genesis at High. Tracks without a scene keep 8.
+- *Lighting changes nothing outside lit surfaces*, on held frames: in a scene
+  the lit surfaces are the lit shapes, the solids, and everything under the
+  horizon, since what lies under the track takes the light of play by
+  design; scenery is not one. *The floor grid changes something* is not asked
+  of a scene, which has no grid; that the grid setting changes nothing there
+  is asked instead.
+
+The checks that needed no change and hold in the scene: a frame drawn twice
+is the same picture to the pixel; drawn one shape at a time it is the same as
+batched; nothing lit is drawn over a hazard; no graphics error, nothing
+created during play, no lost context.
+
+### 6.7 Not verified
+
+- Any real device, any graphics chip, any screen but a 1366 × 768 and an
+  844 × 390 window at one pixel per pixel.
+- The look room's Copy button and its buttons pressed by hand (the scripts
+  call the same functions).
+- Daily Remix of Genesis and moving platforms inside a scene, by eye.
+- How it looks in motion: everything here was judged from stills.
+

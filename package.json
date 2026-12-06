@@ -17,7 +17,9 @@
     "sounds": "node scripts/sounds.mjs",
     "music": "node scripts/music.mjs",
     "audio:live": "node scripts/audio-live.mjs",
-    "audio:stall": "node scripts/audio-stall.mjs"
+    "audio:stall": "node scripts/audio-stall.mjs",
+    "look:check": "node scripts/look-check.mjs",
+    "look:cost": "node scripts/look-cost.mjs"
   },
   "dependencies": {
     "@fontsource-variable/geist": "^5.3.0",

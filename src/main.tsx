@@ -18,6 +18,10 @@ if (new URLSearchParams(location.search).has('listen')) {
   // The orientation gate still stands: on a phone held upright it holds input back, and must be seen to.
   render(<RotateGate />, document.getElementById('gate') as HTMLElement);
   void import('./listen/listen.ts').then((m) => m.startListening());
+} else if (new URLSearchParams(location.search).has('look')) {
+  // `?look` in the address: the look room in place of the game. The places of 3.0, to be looked at and measured on the device in hand.
+  render(<RotateGate />, document.getElementById('gate') as HTMLElement);
+  void import('./look/look.ts').then((m) => m.startLook());
 } else {
   const canvas = document.getElementById('stage') as HTMLCanvasElement;
   const root = document.getElementById('ui') as HTMLElement;

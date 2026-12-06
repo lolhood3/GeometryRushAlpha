@@ -1,7 +1,7 @@
 # Geometry Rush 3.0 — production roadmap
 
 Status of this document: **living**. It is updated at the end of every milestone.
-Last updated at the end of milestone M2 (2026-12-05).
+Last updated with the Genesis scene report (2026-12-06).
 
 The version stays at 2.6.0 on the working branch until the release itself
 (M8): no version bump, release notes or pull request before then.
@@ -1082,7 +1082,51 @@ rendering features. Audit first, then one proposal.
 finished before the next is begun. It does not depend on the layouts or on
 the music's approval, which is still open.
 
-**Waiting on the owner:** whether this is the direction and these the places;
-the engine work; which track first (suggested: Genesis, then Apex as the
-heaviest); trying it on the devices early; the limits in the document's
-section 4. Nothing is built until then.
+**Answered by the owner (2026-12-06):** the direction, all six places, the
+engine work and the look room are approved. Genesis first, and only Genesis.
+
+## Genesis scene report (2026-12-06)
+
+The first place is built: **Genesis, "First light"**, with the scene
+foundation under it, a switch for every part and the look room. The full
+account, with the measurements, is `docs/VISUAL-3.0.md` section 6.
+
+**What changed in the game.** Genesis is a still sea before sunrise: its own
+sky, two rows of standing stones at their own distances, glass slabs with
+faces over water with their reflections, a sun that every lit thing takes its
+light from, rising motes, and an arc that takes it from night to day with the
+song (the sun breaks the horizon as the first drop lands). The grid floor is
+gone from this track. The other four tracks draw as they did. Layout,
+collision, music and version (2.6.0) are untouched.
+
+**Engine.** A scene interface (`src/game/scene/`); a sky program and an
+under-the-track program per scene, each with a plain form for Low; solids
+with faces and a material per scene; a small program for scenery; the key
+light; a dark keyline under hazards in a scene. A scene whose programs fail
+to build is dropped and the track draws as before.
+
+**Checks.** `npm run look:check` (the contract with play, on pictures): all
+passed. Hazard contrast is no lower with the scene on any of 16 spikes
+measured; the front layer puts no pixel in the lane or on the player;
+Reduced motion keeps all 14 parts and stops them. 17 new tests (384 in all,
+0 failing). Typecheck and build clean. Regression: 42 checks, all passing
+after three of its rules were restated for a track with a scene (section
+6.6 says which and why); every reference run clears at the same step.
+
+**Cost, on the software renderer only.** As first written the scene broke
+both limits (High +54%, Low +38% against the same frame before scenes). After
+the changes listed in section 6.4 it is under what it replaces: High 97.6 ms
+against 119.3 ms, Low 64.6 ms against 98.0 ms, and 12.5% under the real
+2.6.0 on the reference run. Three parts are each worth more than the 5% that
+calls for an argument (sky detail, solid faces, reflections, 11 to 12%
+each); they are kept, with the reasons, for the owner to overrule.
+
+**Not known, and not claimed:** anything about the Chromebook, the phone or
+any graphics chip. The look room (`?look`) has Smoothness and Cost buttons
+for exactly that; their results copied back are what is needed next.
+
+**Waiting on the owner:** the look of Genesis on a real screen and in motion;
+the look room's figures from the devices; whether the three parts over 5%
+stay. The second place (suggested: Apex, as the heaviest) is not begun.
+Musical approval of M4 is still open and separate.
+

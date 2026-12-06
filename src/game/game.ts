@@ -24,6 +24,10 @@ import { type Mood, moodAt, newMood, songMap } from './world/mood.ts';
 import { Fx } from './render/fx.ts';
 import { drawPlayer, resolveLook, TrailRibbon, type Look, type PlayerPose } from './render/player.ts';
 import { ThemeTrack } from './render/theme.ts';
+import {
+  ARC_HELD, arcAt, newSceneFrame, newTrackLook, sceneFor, TIER_SWITCHES, WEATHER_SHARE,
+  type Scene, type SceneSwitches, type SwitchKey,
+} from './scene/index.ts';
 import { gateColor, orbColor, padColor, WorldRenderer, zoneColor, type WorldView } from './render/world.ts';
 import { CELLS_PER_BEAT, Ev, Gate, HALF, Kind, MINI_HALF, Mode, React, TICK_RATE, Zone } from './sim/constants.ts';
 import { WARN_BEATS, announced, placeOf, xAtBeat, type Level, type Place } from './sim/level.ts';
@@ -211,6 +215,47 @@ export class Game {
   private ghostLook: Look;
   private attract: Attract;
   private theme: ThemeTrack;
+  /** The place the level on screen is played in (3.0), or null: then it is drawn as before there were scenes. */
+  private scene: Scene | null = null;
+  private readonly sceneFrame = newSceneFrame();
+  private readonly trackLook = newTrackLook();
+  /** The song the scene's arc follows: the level's, also behind the menus, where the music is the menu's. */
+  private sceneSong: Song | null = null;
+  /** The top of the band the level is played in, in cells: nothing near the eye is drawn below it. */
+  private laneTop = 12;
+  /** The last landing on the track: where, and at which beat. For what the place does about it. */
+  private landX = 0;
+  private landBeat = -1e9;
+  /**
+   * Parts of the scene forced on or off, over what the quality setting gives. For the look room and for measuring
+   * what each part costs; empty in the game.
+   */
+  readonly sceneForce: Partial<SceneSwitches> = {};
+  /** False to draw every track as before there were scenes, whatever it has. For comparing. */
+  scenes = true;
+  /**
+   * The look room (`?look`): the autopilot's run on one track, shown as a run is and not as a menu's backdrop: the
+   * camera where play has it, the world following the track's song, the run starting over when it ends. Null in
+   * the game.
+   */
+  private showcase: string | null = null;
+  /**
+   * False to stop the game changing what it draws by how the frame rate is doing. Only for measuring: a
+   * measurement of one thing must not have another thing moving under it.
+   */
+  governing = true;
+  /** True to hold the showcase still. */
+  showcaseHold = false;
+  /** How many times each frame is drawn. More than 1 only to find out how much of a frame a device has to spare. */
+  overdraw = 1;
+  /** When not null, lighting and the floor's grid are forced on or off whatever the quality. For comparing. */
+  lightsForce: boolean | null = null;
+  /** How long the last frame took to work out and hand to the graphics system, in milliseconds. Not how long it took to draw. */
+  lastFrameMs = 0;
+  /** When set, the scene's arc is held here (0..1) instead of following the song. For the look room. */
+  arcHold: number | null = null;
+  /** The switches the last frame was drawn with, and whether a scene was drawn at all. */
+  readonly sceneNow: { on: boolean; sw: SceneSwitches; arc: number } = { on: false, sw: { ...TIER_SWITCHES.high }, arc: 0 };
 
   // Play session
   private level: Level;
@@ -442,8 +487,8 @@ export class Game {
    */
   private light(r: Renderer, pulse: number): void {
     const tier = this.qualityTier();
-    r.lighting = tier !== 'low' && this.budget.share >= 0.4;
-    r.floorGrid = tier !== 'low';
+    r.lighting = this.lightsForce ?? (tier !== 'low' && this.budget.share >= 0.4);
+    r.floorGrid = this.lightsForce ?? tier !== 'low';
     r.pulse = pulse;
     if (!r.lighting) return;
     const a = this.playerAlpha;
@@ -526,17 +571,67 @@ export class Game {
     if (this.state.mode === 'attract') this.enterAttractView();
   }
 
+  /** Finds the place `level` is played in and gets its programs ready. A remix is played in its source's place. */
+  private enterPlace(level: Level): void {
+    const id = level.meta.id === DAILY_ID ? daily().source : level.meta.id;
+    const scene = sceneFor(id);
+    this.scene = scene && this.renderer.useScene(scene.source) ? scene : null;
+    this.sceneSong = scene ? getSong(level.meta.song) : null;
+    let top = 4;
+    for (const o of level.objs) {
+      const y = o.y + o.h / 2;
+      if (y > top && y < 40) top = y;
+    }
+    // Room for a jump from the highest thing there is.
+    this.laneTop = top + 3;
+    this.landBeat = -1e9;
+  }
+
   private enterAttractView(): void {
     this.theme = new ThemeTrack(this.attract.level);
+    this.enterPlace(this.attract.level);
     this.trail.reset();
     this.particles.clear();
     this.world.reset();
     this.playerAlpha = 1;
     this.flash = 0;
     this.camera.zoomTarget = 1;
-    this.camera.backdrop = true;
+    this.camera.backdrop = this.showcase === null;
     this.camera.follow(this.attract.sim.x, this.attract.sim.y, 0, true);
   }
+
+  /**
+   * Shows `id` as the look room does (see `showcase`), from the start of part `section` of its route. Pass null
+   * to leave. Only from the menu.
+   */
+  setShowcase(id: string | null, section = 0): void {
+    if (this.state.mode !== 'attract') return;
+    this.showcase = id;
+    this.preview = null;
+    if (id === null) { this.enterAttractView(); return; }
+    const route = routeOf(id);
+    const from = section > 0 && section < route.sections.length ? route.sections[section].cursor : undefined;
+    this.attract = this.makeAttract(id, from);
+    this.enterAttractView();
+  }
+
+  /** The parts of the showcased track's route, by name, for choosing where to look. */
+  showcaseParts(): string[] {
+    return this.showcase ? routeOf(this.showcase).sections.map((p) => p.name) : [];
+  }
+
+  /** Stops (or lets) the game follow the frame rate, and puts everything it had cut back. See `governing`. */
+  setGoverning(on: boolean): void {
+    this.governing = on;
+    this.budget.effects.reset();
+    this.budget.resolution.reset();
+    this.scaleIdx = 0;
+    this.applyEffects();
+    this.needsResize = true;
+  }
+
+  /** The beat the run on screen is at. */
+  get beatNow(): number { return this.state.mode === 'play' ? this.sim.beat : this.attract.sim.beat; }
 
   private updateAttract(dt: number): void {
     const a = this.attract;
@@ -548,6 +643,10 @@ export class Game {
       if (!Number.isNaN(heard) && heard > a.time - 0.5) a.time = heard - dt;
       if (!pv.fading && a.time > pv.to - 0.8) { pv.fading = true; this.music.stop(0.8); }
       if (a.time >= pv.to || s.dead || s.won) { this.startPreview(); return; }
+    }
+    if (this.showcase !== null) {
+      if (this.showcaseHold) return;
+      if ((s.dead || s.won) && (a.rest += dt) > 1.4) { this.attract = this.makeAttract(this.showcase); this.enterAttractView(); return; }
     }
     if (s.dead || s.won) {
       a.rest += dt;
@@ -589,6 +688,7 @@ export class Game {
     this.sim.emit = true;
     this.song = getSong(level.meta.song);
     this.theme = new ThemeTrack(level);
+    this.enterPlace(level);
     this.sfx.root = this.song.root + 12;
     this.music.stop(0.25);
     this.store.setLastLevel(id);
@@ -1141,6 +1241,7 @@ export class Game {
         case Ev.Land:
           this.fx.land(e.x, e.y, grav, look.primary, Math.min(1, e.a / 160));
           if (e.twin) break;
+          if (e.y < 1.6) { this.landX = e.x; this.landBeat = s.beat; }
           this.kick(-0.2);
           // A hard landing is felt: the picture gives a little the way the player came down.
           if (e.a > 110 && this.settings.shake) this.camera.kick(-grav, Math.min(1, (e.a - 110) / 120) * 0.7 + 0.2);
@@ -1338,9 +1439,12 @@ export class Game {
 
   private frame(dt: number): void {
     if (this.renderer.lost || this.suspended) return;
-    this.time += dt;
+    const began = performance.now();
     const diag = this.renderer.diag;
     diag.frame(dt * 1000);
+    // A held showcase is a still picture: no time passes in it at all.
+    if (this.showcase !== null && this.showcaseHold) dt = 0;
+    this.time += dt;
     // Asking WebGL for errors holds the frame up, so it is asked once in a while, not every frame.
     if (diag.frames % ERROR_CHECK_FRAMES === 0) this.renderer.checkErrors();
     if (this.needsResize) this.resize();
@@ -1370,11 +1474,16 @@ export class Game {
       } else {
         this.music.analyse(this.music.song, mt, this.beatInfo);
       }
+      if (this.showcase !== null) {
+        // The look room has no music of its own: the pulse is the beat of the run on screen.
+        this.beatInfo.pulse = s.dead || s.won ? 0 : Math.exp(-(beat - Math.floor(beat)) * 3.2) * 0.8;
+      }
     }
     const pulse = this.settings.reducedMotion ? this.beatInfo.pulse * 0.25 : this.beatInfo.pulse;
     // What the music is doing at this beat, from the song as written. On the menu the world idles.
     const mood = this.mood;
     if (play) moodAt(songMap(this.song), beat, mood);
+    else if (this.showcase !== null) moodAt(songMap(getSong(L.meta.song)), beat, mood);
     else { mood.intensity = this.beatInfo.energy; mood.rise = 0; mood.snare = 0; mood.sweep = -1; mood.drop = false; mood.section = 0; }
     this.air(play && (this.state.phase === 'running' || this.state.phase === 'replay') && !s.dead && !s.won ? s : null);
 
@@ -1456,7 +1565,11 @@ export class Game {
     twin.alpha = this.playerAlpha * this.twinAlpha;
     this.poseGhost(play && !frozen ? dt : 0, play);
 
+    this.renderer.timerBegin();
     this.render(s, beat, pulse);
+    for (let k = 1; k < this.overdraw; k++) this.render(s, beat, pulse);
+    this.renderer.timerEnd();
+    this.lastFrameMs = performance.now() - began;
 
     const lv = this.live;
     lv.progress = s.progress;
@@ -1471,7 +1584,7 @@ export class Game {
     lv.chunks = this.world.stream.stats.loaded;
     for (const fn of this.frameListeners) fn();
     // A paused game is a still picture: its frames say nothing about what the run can afford.
-    if (!frozen) this.govern(dt);
+    if (!frozen && this.governing) this.govern(dt);
   }
 
   /** Places the ghost for this frame and fades it in and out. */
@@ -1555,16 +1668,53 @@ export class Game {
     const chosen = this.settings.quality;
     bg.quality = QUALITY[chosen === 'auto' ? 'high' : chosen].bg;
     bg.sky0 = pal.sky0; bg.sky1 = pal.sky1; bg.acc = pal.accent; bg.acc2 = pal.accent2;
-    r.background(bg);
+
+    // The place the track is played in, if it has one and its programs could be built (a context that was lost
+    // and given back has to build them again, which `useScene` does).
+    const scene = this.scenes && this.scene && r.useScene(this.scene.source) ? this.scene : null;
+    if (!scene) r.useScene(null);
+    const sf = this.sceneFrame;
+    const now = this.sceneNow;
+    now.on = scene !== null;
+    if (scene) {
+      // What is drawn of it follows the quality in use, except the sky's detail, which like the old sky follows
+      // the setting the player chose and nothing else: it fills the screen, and must not come and go.
+      const sw = now.sw;
+      Object.assign(sw, TIER_SWITCHES[this.qualityTier()]);
+      sw.skyDetail = TIER_SWITCHES[chosen === 'auto' ? 'high' : chosen].skyDetail;
+      const force = this.sceneForce;
+      for (const k in force) { const v = force[k as SwitchKey]; if (v !== undefined) sw[k as SwitchKey] = v; }
+      const motion = !this.settings.reducedMotion;
+      sf.width = r.width; sf.height = r.height;
+      sf.camX = cam.x + cam.shakeX; sf.camY = cam.y + cam.shakeY; sf.scale = cam.scale;
+      sf.shakeX = cam.shakeX; sf.shakeY = cam.shakeY; sf.restY = cam.restY;
+      sf.time = motion ? this.time : 0;
+      sf.beat = beat; sf.pulse = pulse; sf.level = mood.intensity;
+      const follow = sw.arc && this.sceneSong !== null && this.arcHold === null;
+      sf.arc = follow ? arcAt(songMap(this.sceneSong!), beat) : this.arcHold ?? ARC_HELD;
+      sf.hit = mood.drop && mood.sweep >= 0 ? 1 - mood.sweep : 0;
+      sf.palette = pal; sf.sw = sw; sf.motion = motion;
+      sf.weather = this.settings.particles ? WEATHER_SHARE[this.qualityTier()] * Math.min(1, this.budget.share / 0.55) : 0;
+      sf.playerX = this.pose.x; sf.playerY = this.pose.y;
+      sf.landX = this.landX; sf.landAge = beat - this.landBeat;
+      sf.laneTop = this.laneTop; sf.laneBottom = -0.8;
+      now.arc = sf.arc;
+      if (!sw.sky) r.background(bg);
+      scene.back(r, sf);
+    } else {
+      r.background(bg);
+    }
 
     r.setCamera(cam.x + cam.shakeX, cam.y + cam.shakeY, cam.scale);
     this.light(r, pulse);
+    if (scene) scene.track(r, sf, this.trackLook);
     const view: WorldView = {
       level: s.level, used: s.used, beat, time: this.time, pulse,
       left: cam.left, right: cam.right, palette: pal,
       focus: s.won ? this.wonX : this.pose.x, still: !this.settings.worldStreaming, detail: this.streamDetail(),
       fired: s.fired, dB: s.dB,
       intensity: mood.intensity, rise: mood.rise, snare: mood.snare, sweep: mood.sweep, zone: s.dead ? -1 : s.zone,
+      scene: scene ? this.trackLook : null,
     };
     this.world.draw(r, view);
 
@@ -1594,6 +1744,8 @@ export class Game {
     this.particles.draw(r, cam.left - 2, cam.right + 4);
     if (this.twinPose.alpha > 0.01) drawPlayer(r, this.twinLook, this.twinPose, pulse);
     drawPlayer(r, this.look, this.pose, pulse);
+    // What passes close to the eye goes over everything, and keeps out of the lane.
+    if (scene) scene.front(r, sf);
 
     if (this.flash > 0.01) {
       r.setCamera(0, 0, 1);

@@ -1,5 +1,5 @@
 import { mix, pack, type RGB } from '../../engine/gfx/color.ts';
-import { Lit, Shape, type Renderer } from '../../engine/gfx/renderer.ts';
+import { Lit, Shape, Solid, type Renderer } from '../../engine/gfx/renderer.ts';
 import { TAU } from '../../engine/math.ts';
 import { PShape, type ParticleInit, type Particles } from '../../engine/particles.ts';
 import { Gate, Kind, Orb, Pad, React, Style, Zone } from '../sim/constants.ts';
@@ -11,6 +11,7 @@ import {
 import { sawCenter } from '../sim/sim.ts';
 import { gateLayout, type GateLayout } from './gates.ts';
 import type { Palette } from './theme.ts';
+import type { TrackLook } from '../scene/scene.ts';
 
 const YELLOW: RGB = [1, 0.86, 0.26];
 const BLUE: RGB = [0.3, 0.8, 1];
@@ -66,6 +67,11 @@ export interface WorldView {
   sweep?: number;
   /** The zone the player is in (an object's id), or -1. It shows that it has hold of the player. */
   zone?: number;
+  /**
+   * What the track is made of in the scene it is played in (3.0, see `scene/scene.ts`). Left out, the track is
+   * drawn as it was before there were scenes. It changes what solids look like and nothing about where they are.
+   */
+  scene?: TrackLook | null;
 }
 
 const tmp = { x: 0, y: 0 };
@@ -82,7 +88,12 @@ export function zoneColor(sub: number, v: number): RGB {
 }
 /** The parts the solids are drawn in. */
 const FLOOR = 0, FLOOR_LINE = 1, BLOCKS = 2;
+/** In a scene, the faces of everything that is not floor: all of them before any front, so that no face lies over a front. */
+const FACES = 3;
 const MAX_STREAKS = 48;
+
+/** How far the dark edge of a hazard reaches beyond it in a scene, in cells. */
+export const EDGE = 0.1;
 
 /** How far above its place a piece starts, in cells; up to twice this. */
 const DROP = 3.2;
@@ -147,6 +158,8 @@ export class WorldRenderer {
   private lineGlow = 0.45;
   private linePulse = 0.5;
   private hazardLine = 0;
+  /** The dark edge hazards stand on in a scene (packed colour), or 0 for none. */
+  private edge = 0;
   /** First and last tile of each long solid that are in place this frame. */
   private lo = new Int32Array(0);
   private hi = new Int32Array(0);
@@ -221,6 +234,7 @@ export class WorldRenderer {
     this.streaks = 0;
     this.structure(r, st, n, v, FLOOR);
     this.structure(r, st, n, v, FLOOR_LINE);
+    if (v.scene && r.hasScene && r.solids) this.structure(r, st, n, v, FACES);
     this.structure(r, st, n, v, BLOCKS);
     for (let i = 0, f = this.streakData; i < this.streaks; i++) {
       const k = i * 5;
@@ -256,6 +270,10 @@ export class WorldRenderer {
     }
 
     // ── Pass 2: hazards ──────────────────────────────────────────────────
+    // In a scene the sky behind a hazard can be as bright as the hazard. Each then stands on a dark edge of its own,
+    // a little larger than it is, so that what its outline is seen against is what it was always seen against.
+    const edge = v.scene ? v.scene.keyline : 0;
+    this.edge = edge;
     for (let ci = 0; ci < n; ci++) {
       const list = held[ci].hazards;
       for (let i = 0; i < list.n; i++) {
@@ -290,11 +308,13 @@ export class WorldRenderer {
               }
             }
             pen[PY] += plc.dy;
+            if (edge !== 0) put(r, Shape.Tri, o.x + plc.dx, o.y, 0.44, o.h / 2 - 0.03, (o.sub === 1 ? Math.PI : 0) + pen[PROT], edge, 0, 0, EDGE + 0.02, 0, 0.03 + EDGE);
             put(r, Shape.Tri, o.x + plc.dx, o.y, 0.44, o.h / 2 - 0.03, (o.sub === 1 ? Math.PI : 0) + pen[PROT],
               hazardFill, hazard, 0.07, 0.3, 0.32 + pulse * 0.25, 0.03);
             continue;
           }
           this.land(list, i, t, xb, o.x, o.y - o.h / 2, 0.44, p.hazard);
+          if (edge !== 0) put(r, Shape.Tri, o.x, o.y, 0.44, o.h / 2 - 0.03, (o.sub === 1 ? Math.PI : 0) + pen[PROT], edge, 0, 0, EDGE + 0.02, 0, 0.03 + EDGE);
           put(r, Shape.Tri, o.x, o.y, 0.44, o.h / 2 - 0.03, (o.sub === 1 ? Math.PI : 0) + pen[PROT],
             hazardFill, hazard, 0.07, 0.3, 0.32 + pulse * 0.25, 0.03);
           this.streak(t, o.x, o.y + o.h / 2, 0.3, p.hazard, r);
@@ -351,7 +371,7 @@ export class WorldRenderer {
    * everything that is not floor. Pieces that break up shed their fragments in the first part that draws them.
    */
   private structure(r: Renderer, st: WorldStream, n: number, v: WorldView, part: number): void {
-    const ground = part !== BLOCKS;
+    const ground = part !== BLOCKS && part !== FACES;
     this.part = part;
     // What is in place is drawn as it is: the pen may still stand as the last moving piece left it.
     pen[PY] = 0; pen[PA] = 1; pen[PG] = 1; pen[PROT] = 0;
@@ -413,7 +433,7 @@ export class WorldRenderer {
         if (u > 0 && (tiles.marks[i] & BROKEN) === 0) { tiles.marks[i] |= BROKEN; this.shed(x0, x1, o.y - o.h / 2, o.y + o.h / 2, p.accent, 2); }
         this.pose(t, u, o.id * 131 + k);
         this.solid(r, o, x0, x1, pen[PROT]);
-        if (part !== FLOOR_LINE) this.streak(t, (x0 + x1) / 2, o.y + o.h / 2, (x1 - x0) / 2, p.accent);
+        if (part !== FLOOR_LINE && part !== FACES) this.streak(t, (x0 + x1) / 2, o.y + o.h / 2, (x1 - x0) / 2, p.accent);
       }
       const solids = c.solids;
       for (let i = 0; i < solids.n; i++) {
@@ -429,9 +449,9 @@ export class WorldRenderer {
         if ((o.style === Style.Ground) !== ground) continue;
         if (u > 0 && (solids.marks[i] & BROKEN) === 0) { solids.marks[i] |= BROKEN; this.shed(o.x0, o.x1, o.y - o.h / 2, o.y + o.h / 2, p.accent, 3); }
         this.pose(t, u, o.id);
-        this.land(solids, i, t, xb, o.x, o.y - o.h / 2, o.w / 2, p.accent);
+        if (part !== FACES) this.land(solids, i, t, xb, o.x, o.y - o.h / 2, o.w / 2, p.accent);
         this.solid(r, o, o.x0, o.x1, pen[PROT]);
-        if (part !== FLOOR_LINE) this.streak(t, o.x, o.y + o.h / 2, o.w / 2, p.accent);
+        if (part !== FLOOR_LINE && part !== FACES) this.streak(t, o.x, o.y + o.h / 2, o.w / 2, p.accent);
       }
     }
   }
@@ -511,7 +531,13 @@ export class WorldRenderer {
     pen[PY] += plc.dy;
     // What answers a channel is outlined in the colour of what fires it; what breaks, in the colour of danger as it goes.
     const line = breaking && plc.t > 0.5 ? this.hazardLine : o.chan >= 0 ? this.signal : this.accent;
-    if (o.style === Style.Slab) put(r, Shape.Box + Lit, x, cy, hw, hh, 0, this.slabFill, line, 0.07, 0.4, this.glow + 0.1, 0.12);
+    const sc = this.view.scene;
+    if (sc) {
+      // In a scene it is a solid like any other: its faces first, then its front, wherever it has got to.
+      const fill = o.style === Style.Slab ? sc.slabFill : sc.blockFill;
+      if (r.hasScene && r.solids) this.sides(r, x, cy, hw, hh, 0, fill, line, sc);
+      put(r, Solid.Front, x, cy, hw, hh, 0, fill, line, 0.05, 0.35, this.glow, 0.04);
+    } else if (o.style === Style.Slab) put(r, Shape.Box + Lit, x, cy, hw, hh, 0, this.slabFill, line, 0.07, 0.4, this.glow + 0.1, 0.12);
     else put(r, Shape.Block + Lit, x, cy, hw, hh, 0, this.blockFill, line, 0.06, 0.35, this.glow, 0.05);
   }
 
@@ -600,6 +626,28 @@ export class WorldRenderer {
   /** One solid, or the stretch of a long one from `x0` to `x1`, as the pen stands. */
   private solid(r: Renderer, o: Obj, x0: number, x1: number, rot: number): void {
     const x = (x0 + x1) / 2, hw = (x1 - x0) / 2, hh = o.h / 2;
+    const sc = this.view.scene;
+    if (sc && (o.style !== Style.Ground || sc.deck > 0)) {
+      // In a scene a solid has a front and the faces turned towards the eye, in the scene's material, and the
+      // ground is a deck of that material with its picture in what lies under it. Where it stands is unchanged:
+      // the deck's top is the ground's top, and the ground below it was never anything a run could touch.
+      if (o.style === Style.Ground) {
+        const top = o.y + hh, dh = sc.deck / 2, y = top - dh;
+        if (this.part === FLOOR) {
+          if (sc.mirror !== 0) put(r, Solid.Mirror, x, top - sc.deck - sc.mirrorGap - sc.mirrorLength / 2, hw, sc.mirrorLength / 2, rot, sc.mirror, 0);
+          this.sides(r, x, y, hw, dh, rot, sc.deckFill, sc.deckLine, sc);
+          put(r, Solid.Front, x, y, hw, dh, rot, sc.deckFill, sc.deckLine, 0, 0, 0, 0.02);
+        } else {
+          put(r, Shape.Box, x, top - 0.035, hw, 0.035, rot, this.accent, this.accent, 0, 0.55, this.lineGlow + this.view.pulse * this.linePulse);
+        }
+        return;
+      }
+      const slab = o.style === Style.Slab;
+      const fill = slab ? sc.slabFill : sc.blockFill, line = slab ? sc.slabLine : sc.blockLine;
+      if (this.part === FACES) this.sides(r, x, o.y, hw, hh, rot, fill, line, sc);
+      else put(r, Solid.Front, x, o.y, hw, hh, rot, fill, line, 0.05, 0.35, this.glow + (slab ? 0.1 : 0), 0.04);
+      return;
+    }
     if (o.style === Style.Ground) {
       if (this.part === FLOOR) {
         // The floor: its far edge is the track line, and it comes towards the eye below that.
@@ -615,6 +663,16 @@ export class WorldRenderer {
     } else {
       put(r, Shape.Block + Lit, x, o.y, hw, hh, rot, this.blockFill, this.accent, 0.06, 0.35, this.glow, 0.05);
     }
+  }
+
+  /** The faces of a solid that are turned towards the eye: its top or its underside, and one of its sides. */
+  private sides(r: Renderer, x: number, y: number, hw: number, hh: number, rot: number, fill: number, line: number, sc: TrackLook): void {
+    const at = y + pen[PY];
+    // A face reaches past its solid, towards the eye: the reach is given as a glow's, so that it is not culled early.
+    if (at + hh < sc.eyeY) put(r, Solid.Top, x, y, hw, hh, rot, fill, line, 0, 1, 0);
+    else if (at - hh > sc.eyeY) put(r, Solid.Under, x, y, hw, hh, rot, fill, line, 0, 1, 0);
+    if (x + hw < sc.eyeX) put(r, Solid.Right, x, y, hw, hh, rot, fill, line, 0, 1, 0);
+    else if (x - hw > sc.eyeX) put(r, Solid.Left, x, y, hw, hh, rot, fill, line, 0, 1, 0);
   }
 
   /**
@@ -774,6 +832,7 @@ export class WorldRenderer {
     const rad = o.v;
     const dir = o.id % 2 === 0 ? 1 : -1;
     const teeth = Math.round(rad * 7) + 5;
+    if (this.edge !== 0) put(r, Shape.Circle, tmp.x, tmp.y, rad + EDGE, rad + EDGE, 0, this.edge, 0);
     put(r, Shape.Saw, tmp.x, tmp.y, rad, rad, v.time * 3.4 * dir, fill, line, 0.085, 0.5, 0.36 + v.pulse * 0.3, teeth);
     put(r, Shape.Circle, tmp.x, tmp.y, rad * 0.26, rad * 0.26, 0, pack(hz, 0.9), line, 0, 0.2, 0.3);
   }

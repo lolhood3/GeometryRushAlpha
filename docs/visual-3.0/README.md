@@ -11,6 +11,8 @@ Pictures for `docs/VISUAL-3.0.md`. Start with `comparison.jpg`, or open
 | `arc-<track>-8/55/100.jpg` | **Mock-ups**: that moment as the place would stand in the first bars, at the first drop, in the last bars. |
 | `intended-eclipse.jpg` | **A mock-up** of Eclipse's place alone. It has no level, so nothing of the game is in it. |
 | `comparison.jpg`, `arcs.jpg` | The above on one sheet each. |
+| `built-genesis.jpg` | **The game** with Genesis's scene built, in play at the same moment, beside 2.6.0, the branch before scenes and the mock-up. |
+| `built-genesis-arc.jpg` | **The game**: Genesis's scene at four moments of its song (the look room's run), then at Medium and at Low. |
 | `mockup.js` | The script that draws the mock-ups, with the browser's 2D canvas. Not the game's renderer, not fast, not measured. |
 | `mockup.html` | One mock-up, full size: `mockup.html?track=apex&k=0.55&move=1` (`k`: how far through the song; `move`: sway the camera). |
 | `states.js` | What was on screen when each `current-` picture was taken: camera, palette, player, objects. The mock-ups draw from it. |
