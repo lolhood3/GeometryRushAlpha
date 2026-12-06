@@ -18,10 +18,16 @@
  *     The two must agree, and the shift at which they agree best must be nothing: half a millisecond is allowed.
  *     On a first start the same is asked again five seconds on, where a sequencer that drifted would show it;
  *   - that the game's clock and the music have one origin (2.6 could put them up to three audio blocks apart);
- *   - that the song position the simulation is stepped from agrees with the audio clock all the way through;
- *   - that the simulation is never a step ahead of the music and never more than a frame behind;
+ *   - that the song position the simulation is stepped from agrees with the audio clock all the way through. How
+ *     far apart a frame may find them is not a chosen number: it is half the audio buffer and whatever the audio
+ *     thread ran late in that session, which the recorder measures against the wall clock in the audio thread;
+ *   - that the simulation is never ahead of the music by more than the clock's own smoothing can account for
+ *     (about a millisecond) and never more than a frame behind;
  *   - that nothing sounds while the game is paused or during the count back in, and that music sounds while it runs;
- *   - that the sequencer gave up no note as too late, and that the recording itself has no holes.
+ *   - that the sequencer gave up no note as too late, and that the recording itself has no holes. A note given up
+ *     is never passed. It is reported as DISTURBED rather than FAIL only when the scheduler was kept waiting longer
+ *     than it schedules ahead and the page had no long task of its own (the machine, not the game); the script then
+ *     ends with status 3, which is not a pass either. `npm run audio:stall` studies exactly this.
  *
  * The render it compares with is made by the same scheduling code as the game's. That the render itself puts
  * notes where the tempo says is `npm run music`'s to show, which finds each kick in it by the kick's own samples.
@@ -41,9 +47,9 @@ const args = process.argv.slice(2);
 const opt = (name) => { const i = args.indexOf(`--${name}`); return i >= 0 ? args[i + 1] : undefined; };
 const flag = (name) => args.includes(`--${name}`);
 const outDir = opt('out');
-const wanted = (opt('tracks') ?? 'genesis,velocity,overdrive,quantum,apex,sixth').split(',');
+const wanted = (opt('tracks') ?? 'genesis,velocity,overdrive,quantum,apex,eclipse').split(',');
 /** Tracks whose level is not built yet are played without one. */
-const NO_LEVEL = ['sixth'];
+const NO_LEVEL = ['eclipse'];
 const tracks = wanted.filter((id) => !NO_LEVEL.includes(id));
 const bare = wanted.filter((id) => NO_LEVEL.includes(id));
 const deep = opt('deep') ?? tracks[0] ?? 'none';
@@ -62,23 +68,33 @@ const { REPLAYS } = await server.ssrLoadModule('/src/game/levels/replays.ts');
 const root = typeof process.getuid === 'function' && process.getuid() === 0;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-/** How far the transport's song position may stray from the audio clock while running (ms). */
-const CLOCK_MS = 4;
 /** How far behind the music the simulation may be when a frame is drawn (ms): one step and the frame's own length. */
 const LAG_MS = 40;
+/** The transport follows the audio clock by this share of their difference each time it is read (`transport.ts`), up to this many times a frame. */
+const FOLLOW = 0.03, READS = 4;
 
 // ── In the page, before anything of the game runs ──────────────────────────────────────────────────────────────
 // Every connection to an audio context's destination is also made to a recorder in the audio thread. The recorder
 // keeps the samples with the frame number of the context they were produced at: that is the audio clock itself.
 const TAP = `(() => {
-  const worklet = 'class Rec extends AudioWorkletProcessor { constructor() { super(); this.buf = new Float32Array(8192); this.n = 0; this.at = -1; }' +
-    ' process(inputs) { const i = inputs[0]; const l = i[0], r = i[1] || i[0]; if (this.at < 0) this.at = currentFrame;' +
+  // The recorder counts its own blocks. currentFrame cannot be trusted for that: while the page is making audio
+  // nodes the audio thread now and then reads it one block stale and catches up on the next (measured: up to twenty
+  // times in thirty seconds). A recording stamped with a stale frame looked like a hole of 2.9 ms; that was this
+  // check's fault. Blocks the audio thread really did not produce are counted as lost.
+  // It also notes when each block was produced by the wall clock: spread is how unevenly the audio clock advances.
+  const worklet = 'class Rec extends AudioWorkletProcessor { constructor() { super(); this.buf = new Float32Array(8192); this.n = 0; this.at = -1; this.pf = -1; this.stale = 0; this.lost = 0; this.dMin = 1e18; this.dMax = -1e18; this.gap = 0; this.last = 0; }' +
+    ' process(inputs) { const w = Date.now(); let f = currentFrame; if (this.pf >= 0) { if (f === this.pf) { f = this.pf + 128; this.stale++; } else if (f !== this.pf + 128) this.lost += (f - this.pf) / 128 - 1;' +
+    ' else { const d = w - f / sampleRate * 1000; if (d < this.dMin) this.dMin = d; if (d > this.dMax) this.dMax = d; } if (w - this.last > this.gap) this.gap = w - this.last; } this.pf = f; this.last = w;' +
+    ' const i = inputs[0]; const l = i[0], r = i[1] || i[0]; if (this.at < 0) this.at = f;' +
     ' for (let k = 0; k < 128; k++) this.buf[this.n++] = l ? (l[k] + r[k]) * 0.5 : 0;' +
-    ' if (this.n >= 8192) { this.port.postMessage({ at: this.at, data: this.buf }); this.buf = new Float32Array(8192); this.n = 0; this.at = -1; } return true; } }' +
+    ' if (this.n >= 8192) { this.port.postMessage({ at: this.at, data: this.buf, stale: this.stale, lost: this.lost, dMin: this.dMin, dMax: this.dMax, gap: this.gap }); this.buf = new Float32Array(8192); this.n = 0; this.at = -1; this.dMin = 1e18; this.dMax = -1e18; this.gap = 0; } return true; } }' +
     ' registerProcessor("gr-rec", Rec);';
   const url = URL.createObjectURL(new Blob([worklet], { type: 'application/javascript' }));
   const taps = new WeakMap();
-  window.__cap = { chunks: [], rate: 0, ready: false };
+  window.__cap = { chunks: [], rate: 0, ready: false, base: 0, timerMax: 0, long: [] };
+  // The page's own thread: the longest it went without running a 10 ms timer, and every task the browser calls long.
+  { let lt = performance.now(); setInterval(() => { const n = performance.now(); if (n - lt > window.__cap.timerMax) window.__cap.timerMax = n - lt; lt = n; }, 10);
+    try { new PerformanceObserver((l) => { for (const e of l.getEntries()) window.__cap.long.push(e.duration); }).observe({ entryTypes: ['longtask'] }); } catch (e) { /* not every browser reports them */ } }
   const connect = AudioNode.prototype.connect;
   AudioNode.prototype.connect = function (dest, ...rest) {
     if (dest instanceof AudioDestinationNode && this.context instanceof AudioContext) {
@@ -91,6 +107,7 @@ const TAP = `(() => {
         ctx.audioWorklet.addModule(url).then(() => {
           tap.node = new AudioWorkletNode(ctx, 'gr-rec', { numberOfInputs: 1, numberOfOutputs: 0, channelCount: 2, channelCountMode: 'explicit' });
           tap.node.port.onmessage = (e) => window.__cap.chunks.push(e.data);
+          window.__cap.base = ctx.baseLatency || 0;
           // A node with nothing playing into it is not run by the browser; a source of zeros keeps the recorder running.
           const keep = new ConstantSourceNode(ctx, { offset: 0 }); connect.call(keep, tap.node); keep.start();
           for (const s of tap.sources) connect.call(s, tap.node);
@@ -121,7 +138,8 @@ const HOOK = () => {
     if (g.state.mode !== 'play') return;
     const ph = g.state.phase;
     if (ph !== 'running' || !t.usingAudio || g.sim.dead || g.sim.won) return;
-    const tt = t.time();
+    // Read without the update `time()` makes: a check that reads the clock must not be one of the things that move it.
+    const tt = t.timeAt ? t.timeAt(performance.now() / 1000) : t.time();
     window.__log.samples.push([g.audio.ctx.currentTime - origin() - g.audio.latency, tt, g.sim.tick / 240, window.__label ?? '']);
   });
 };
@@ -147,8 +165,14 @@ profile.settings = { quality: 'low', particles: false, sfx: 0, music: 1, master:
 const PROFILE = JSON.stringify(profile);
 
 const results = [];
-let failed = 0;
-const check = (ok, text) => { results.push({ ok, text }); console.log(`${ok ? 'ok  ' : 'FAIL'} ${text}`); if (!ok) failed++; };
+let failed = 0, disturbed = 0;
+/** `machine`: the failure is the machine's doing by this script's own evidence. It is still reported and still not a pass. */
+const check = (ok, text, machine = false) => { results.push({ ok, text, machine }); console.log(`${ok ? 'ok  ' : machine ? 'DISTURBED' : 'FAIL'} ${text}`); if (!ok) { if (machine) disturbed++; else failed++; } };
+// This script's own timer: how late it ran at worst since last asked. Nothing in the page can hold it up.
+let lagWorst = 0;
+{ let tick = Date.now(); setInterval(() => { const n = Date.now(); lagWorst = Math.max(lagWorst, n - tick - 50); tick = n; }, 50).unref(); }
+const scriptLag = () => { const l = lagWorst; lagWorst = 0; return l; };
+const LOOK = (await server.ssrLoadModule('/src/engine/audio/music.ts')).LOOKAHEAD ?? 0.22;
 
 async function session(id, fn) {
   const browser = await puppeteer.launch({
@@ -184,12 +208,13 @@ async function session(id, fn) {
 
 /** What the recorder has, as one stretch of samples with the context frame of its first sample. Gaps are filled with zeros and counted. */
 async function capture(page) {
-  const meta = await page.evaluate(() => ({ rate: window.__cap.rate, n: window.__cap.chunks.length, log: window.__log, sfx: window.__gr.settings.sfx, skipped: window.__gr.music.skipped ?? -1, stall: window.__gr.music.lastStall ?? 0 }));
+  const meta = await page.evaluate(() => ({ rate: window.__cap.rate, n: window.__cap.chunks.length, log: window.__log, sfx: window.__gr.settings.sfx, skipped: window.__gr.music.skipped ?? -1, stall: window.__gr.music.lastStall ?? 0, waitMax: window.__gr.music.waitMax ?? NaN, marginMin: window.__gr.music.marginMin ?? NaN,
+    base: window.__cap.base, timerMax: window.__cap.timerMax, longMax: Math.max(0, ...window.__cap.long) }));
   const parts = [];
   for (let i = 0; i < meta.n; i += 40) {
     const got = await page.evaluate((from, to) => {
       const cs = window.__cap.chunks.slice(from, to);
-      return cs.map((c) => { const pcm = new Int16Array(c.data.length); for (let k = 0; k < pcm.length; k++) pcm[k] = Math.max(-32767, Math.min(32767, Math.round(c.data[k] * 32767))); let s = ''; const b = new Uint8Array(pcm.buffer); for (let k = 0; k < b.length; k += 8192) s += String.fromCharCode(...b.subarray(k, k + 8192)); return { at: c.at, b64: btoa(s) }; });
+      return cs.map((c) => { const pcm = new Int16Array(c.data.length); for (let k = 0; k < pcm.length; k++) pcm[k] = Math.max(-32767, Math.min(32767, Math.round(c.data[k] * 32767))); let s = ''; const b = new Uint8Array(pcm.buffer); for (let k = 0; k < b.length; k += 8192) s += String.fromCharCode(...b.subarray(k, k + 8192)); return { at: c.at, b64: btoa(s), stale: c.stale, lost: c.lost, dMin: c.dMin, dMax: c.dMax, gap: c.gap }; });
     }, i, Math.min(meta.n, i + 40));
     parts.push(...got);
   }
@@ -208,7 +233,15 @@ async function capture(page) {
     for (let k = 0; k < pcm.length; k++) data[p.at - first + k] = pcm[k] / 32767;
     expect = p.at + 8192;
   }
-  return { rate: meta.rate, first, data, gaps, log: meta.log, skipped: meta.skipped, stall: meta.stall };
+  // What the audio thread did from the game's first start on. Before it the browser is still bringing the context
+  // up and leaves blocks out; that is not the game's and never was counted.
+  const after = parts.filter((p) => p.at >= begun), before = parts.filter((p) => p.at < begun);
+  const zero = before.length ? before[before.length - 1] : parts[0];
+  const last = parts[parts.length - 1];
+  let dMin = Infinity, dMax = -Infinity, gap = 0;
+  for (const p of after) { if (p.dMin < dMin) dMin = p.dMin; if (p.dMax > dMax) dMax = p.dMax; if (p.gap > gap) gap = p.gap; }
+  const audio = { lost: (last.lost ?? 0) - (zero.lost ?? 0), stale: (last.stale ?? 0) - (zero.stale ?? 0), spread: after.length && dMax >= dMin ? dMax - dMin : NaN, gap };
+  return { rate: meta.rate, first, data, gaps, log: meta.log, skipped: meta.skipped, stall: meta.stall, waitMax: meta.waitMax, marginMin: meta.marginMin, audio, base: meta.base, timerMax: meta.timerMax, longMax: meta.longMax };
 }
 
 function wav(data, rate) {
@@ -304,10 +337,19 @@ async function judgeStart(page, cap, st, name, later = 0) {
   return out;
 }
 
-function judgeClock(log, label, name) {
+/**
+ * The game's clock against the audio clock, frame by frame. The limits are not chosen: they follow from what the
+ * audio thread itself did in this session, measured in that thread against the wall clock.
+ *
+ * The audio clock does not run evenly. It advances a buffer at a time (`base`: 10 ms here), and a buffer that is
+ * produced late holds it back for that long (`spread` is the whole range of that, buffer included). The transport
+ * is smoothed so as to run through the middle of it. A frame can therefore find the two apart by half a buffer
+ * either way, and by as much more as the audio thread was late: more than that is the transport's fault. On
+ * average they are a quarter of a buffer apart; more than that is a drift or an offset.
+ */
+function judgeClock(log, label, name, cap) {
   const s = log.samples.filter((x) => x[3] === label);
   if (s.length < 30) { check(false, `${name}: only ${s.length} frames were sampled while running`); return null; }
-  // Leave out the first quarter second after a start: the transport is still settling on the audio clock by design.
   let worst = 0, sum = 0, lagMax = -Infinity, lagMin = Infinity;
   for (const [audio, tr, sim] of s) {
     const e = (tr - audio) * 1000;
@@ -317,15 +359,34 @@ function judgeClock(log, label, name) {
     lagMax = Math.max(lagMax, lag); lagMin = Math.min(lagMin, lag);
   }
   const mean = sum / s.length;
-  // All but one frame in a hundred. The audio clock is read in blocks and, when the machine keeps the audio thread
-  // waiting, reads late for a frame; the transport is smoothed precisely so that such a frame does not move the game.
-  const sorted = s.map(([audio, tr]) => Math.abs(tr - audio) * 1000).sort((a, b) => a - b);
-  const p99 = sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.99))];
-  check(p99 <= 16 && mean <= CLOCK_MS && Math.abs(worst) <= 40, `${name}: over ${s.length} frames the transport is ${mean.toFixed(2)} ms from the audio clock on average (99 in 100 within ${p99.toFixed(1)}, worst ${worst.toFixed(1)})`);
-  // The simulation is stepped up to the clock and never past it. Read a moment later the clock can have been
-  // drawn back a little by its smoothing; less than one step of the simulation (4.2 ms) changes nothing.
-  check(lagMin > -1000 / 240 && lagMax <= LAG_MS, `${name}: the simulation is ${lagMin.toFixed(1)} to ${lagMax.toFixed(1)} ms behind the music when a frame is drawn, never a step ahead`);
-  return { name, frames: s.length, mean, p99, worst, lagMin, lagMax };
+  const base = (cap?.base || 0.01) * 1000;
+  const late = Number.isFinite(cap?.audio?.spread) ? Math.max(0, cap.audio.spread - base) : 0;
+  const meanMax = base / 4 + 1, worstMax = base / 2 + late + 2;
+  check(mean <= meanMax && Math.abs(worst) <= worstMax, `${name}: over ${s.length} frames the transport is ${mean.toFixed(2)} ms from the audio clock on average (at most ${meanMax.toFixed(1)}: a quarter of its ${base.toFixed(0)} ms buffer and one) and ${Math.abs(worst).toFixed(1)} at worst (at most ${worstMax.toFixed(1)}: half a buffer, the ${late.toFixed(0)} ms the audio thread ran late in this session, and two)`);
+  // The simulation is stepped up to the clock and never past it. Read again after the frame, the clock can have
+  // been drawn back by its own smoothing: by 3% of the audio clock's wobble for each time the game read it.
+  const back = FOLLOW * READS * (base / 2 + late) + 0.05;
+  check(lagMin >= -back && lagMax <= LAG_MS, `${name}: the simulation is ${lagMin.toFixed(2)} to ${lagMax.toFixed(1)} ms behind the music when a frame is drawn (never ahead by more than the ${back.toFixed(2)} ms the smoothing can draw the clock back)`);
+  return { name, frames: s.length, mean, worst, lagMin, lagMax, meanMax, worstMax, back, late };
+}
+
+/**
+ * The recording has no holes, and no note was given up. When a note was, this says whose doing it was: the
+ * scheduler's own account of how long it was kept waiting, the page's account of its own thread, and this
+ * script's timer, which nothing in the page can hold up.
+ */
+function judgeFlow(cap, name, over = '') {
+  check(cap.gaps === 0 && (cap.audio?.lost ?? 0) === 0, `${name}: the capture has no holes${over} (${cap.audio?.lost ?? 0} blocks not produced; the frame counter read stale ${cap.audio?.stale ?? 0} times, which costs nothing)`);
+  if (cap.skipped < 0) return;
+  if (cap.skipped === 0) { check(true, `${name}: the sequencer gave up no step as too late (it never waited more than ${(cap.waitMax * 1000).toFixed(0)} ms and never had less than ${(cap.marginMin * 1000).toFixed(0)} ms of its ${(LOOK * 1000).toFixed(0)} ms scheduled ahead)`); return; }
+  const waited = cap.waitMax * 1000, lag = scriptLag();
+  // A step lost although the scheduler was never kept waiting as long as it schedules ahead: its own fault.
+  const why = waited < LOOK * 1000 - 60 ? 'the scheduler was never kept waiting that long: a fault of the scheduling itself'
+    : lag >= 40 ? `the whole machine stood still (this script's own timer ran ${lag.toFixed(0)} ms late): not the game`
+      : cap.longMax >= waited * 0.6 ? `the page ran one task of ${cap.longMax.toFixed(0)} ms: the game held its own thread`
+        : 'the page was not given the processor (no long task of its own, this script ran on time): contention on this machine';
+  const disturbed = waited >= LOOK * 1000 - 60 && (lag >= 40 || cap.longMax < waited * 0.6);
+  check(false, `${name}: the sequencer gave up ${cap.skipped} steps as too late after waiting ${waited.toFixed(0)} ms (it schedules ${(LOOK * 1000).toFixed(0)} ms ahead); ${why}`, disturbed);
 }
 
 const summary = { tracks: {}, deep: {}, rate: 0 };
@@ -342,10 +403,9 @@ for (const id of tracks) {
     summary.rate = cap.rate;
     const st = cap.log.starts.filter((s) => s.label === 'first' && s.id === id);
     check(st.length === 1, `${id}: one start of the music for one start of the run (${st.length})`);
-    check(cap.gaps === 0, `${id}: the capture has no holes`);
-    if (cap.skipped >= 0) check(cap.skipped === 0, `${id}: the sequencer gave up no step as too late (${cap.skipped}${cap.skipped ? `, after the page stood still for ${(cap.stall * 1000).toFixed(0)} ms` : ''})`);
+    judgeFlow(cap, id);
     const a = st[0] ? await judgeStart(page, cap, st[0], `${id}, first start`, 5) : null;
-    const c = judgeClock(cap.log, 'first', id);
+    const c = judgeClock(cap.log, 'first', id, cap);
     const loud = st[0] ? rmsOf(cap, st[0].musicT0 + 1, st[0].musicT0 + 6) : NaN;
     check(loud > 0.01, `${id}: music sounds while it runs (level ${loud.toFixed(3)})`);
     summary.tracks[id] = { start: a, clock: c, level: loud };
@@ -377,8 +437,7 @@ for (const id of bare) {
     await sleep(900);
     const cap = await capture(page);
     summary.rate = cap.rate;
-    check(cap.gaps === 0, `${id}: the capture has no holes`);
-    if (cap.skipped >= 0) check(cap.skipped === 0, `${id}: the sequencer gave up no step as too late (${cap.skipped}${cap.skipped ? `, after the page stood still for ${(cap.stall * 1000).toFixed(0)} ms` : ''})`);
+    judgeFlow(cap, id);
     const st = cap.log.starts.filter((x) => x.id === id);
     check(st.length === 2, `${id}: started twice, once from the beginning and once from inside (${st.length})`);
     const a = st[0] ? await judgeStart(page, cap, st[0], `${id}, from the beginning`, 5) : null;
@@ -463,8 +522,7 @@ if (tracks.includes(deep) || REPLAYS[deep]) await session(deep, async (page) => 
   await sleep(400);
 
   const cap = await capture(page);
-  check(cap.gaps === 0, `${id}: the capture has no holes over ${(cap.data.length / cap.rate).toFixed(0)} s`);
-  if (cap.skipped >= 0) check(cap.skipped === 0, `${id}: the sequencer gave up no step as too late (${cap.skipped}${cap.skipped ? `, after the page stood still for ${(cap.stall * 1000).toFixed(0)} ms` : ''})`);
+  judgeFlow(cap, id, ` over ${(cap.data.length / cap.rate).toFixed(0)} s`);
   const starts = cap.log.starts.filter((s) => s.id === id);
   const by = (l) => starts.filter((s) => s.label === l);
   const one = (l, what) => { const s = by(l); check(s.length === 1, `${id}, ${what}: the music was started once (${s.length})`); return s[0]; };
@@ -472,7 +530,7 @@ if (tracks.includes(deep) || REPLAYS[deep]) await session(deep, async (page) => 
   D.track = id;
 
   const run = one('run', 'first start'); if (run) D.first = await judgeStart(page, cap, run, `${id}, first start`);
-  D.runClock = judgeClock(cap.log, 'run', `${id}, first run`);
+  D.runClock = judgeClock(cap.log, 'run', `${id}, first run`, cap);
 
   // Paused: nothing sounds, the simulation stands still.
   const quiet = rmsOf(cap, pausedAt + 0.5, resumedAt - 0.05);
@@ -486,17 +544,17 @@ if (tracks.includes(deep) || REPLAYS[deep]) await session(deep, async (page) => 
     check(!(lead > 2e-4), `${id}, resume: no music during the count-in (level ${Number.isNaN(lead) ? 0 : lead.toExponential(1)})`);
   }
   check(tickAtResume >= tickAtPause, `${id}, resume: the run goes on from where it was paused`);
-  D.resumeClock = judgeClock(cap.log, 'resume', `${id}, after resume`);
+  D.resumeClock = judgeClock(cap.log, 'resume', `${id}, after resume`, cap);
 
   const rs = one('restart', 'restart'); if (rs) { check(rs.offset === 0, `${id}, restart: the song starts from its beginning`); D.restart = await judgeStart(page, cap, rs, `${id}, restart`); }
-  D.restartClock = judgeClock(cap.log, 'restart', `${id}, after restart`);
+  D.restartClock = judgeClock(cap.log, 'restart', `${id}, after restart`, cap);
 
   const dead = rmsOf(cap, crashAt + 0.35, crashAt + 0.5);
   const rt = by('retry')[0] ?? by('crash').slice(-1)[0];
   check(!!rt, `${id}, crash: the music is started again for the next attempt`);
   if (rt) { check(rt.offset === 0, `${id}, retry: the song starts from its beginning`); D.retry = await judgeStart(page, cap, rt, `${id}, retry after a crash`); }
   D.crashLevel = dead;
-  D.retryClock = judgeClock(cap.log, 'retry', `${id}, after the retry`);
+  D.retryClock = judgeClock(cap.log, 'retry', `${id}, after the retry`, cap);
 
   check(cps.length > 0, `${id}, practice: checkpoints were placed (${cps.length})`);
   const cp = by('checkpoint')[0] ?? by('practice-crash').slice(-1)[0];
@@ -505,17 +563,20 @@ if (tracks.includes(deep) || REPLAYS[deep]) await session(deep, async (page) => 
     check(cp.tick === cpTick && Math.abs(cp.offset - cpTick / 240) < 1e-9 && cpTick > 0, `${id}, checkpoint: the music is started at the checkpoint's position (step ${cpTick} = ${(cpTick / 240).toFixed(3)} s; started at ${cp.offset.toFixed(3)} s)`);
     D.checkpoint = await judgeStart(page, cap, cp, `${id}, restored from a checkpoint`);
   }
-  D.checkpointClock = judgeClock(cap.log, 'checkpoint', `${id}, after the checkpoint`);
+  D.checkpointClock = judgeClock(cap.log, 'checkpoint', `${id}, after the checkpoint`, cap);
 
   const sc = by('section').slice(-1)[0];
   check(!!sc && sc.offset > 1, `${id}, practice from part 3: the music starts inside the song (${sc ? sc.offset.toFixed(2) : '?'} s)`);
   if (sc) { check(sectionTick < 0 || sc.tick === sectionTick, `${id}, practice from part 3: at the part's own snapshot`); D.section = await judgeStart(page, cap, sc, `${id}, practice from part 3`); }
-  D.sectionClock = judgeClock(cap.log, 'section', `${id}, in part 3`);
+  D.sectionClock = judgeClock(cap.log, 'section', `${id}, in part 3`, cap);
 
   if (outDir) { mkdirSync(outDir, { recursive: true }); writeFileSync(join(outDir, `live-${id}-situations.wav`), wav(cap.data, cap.rate)); }
 });
 
 await server.close();
 if (jsonOut) writeFileSync(jsonOut, JSON.stringify({ summary, results }, null, 1));
-console.log(failed ? `${failed} checks failed.` : `${results.length} checks, all passed. Captured from a browser with no sound card: nobody heard it.`);
-process.exit(failed ? 1 : 0);
+console.log(failed ? `${failed} checks failed${disturbed ? `, and ${disturbed} more were disturbed by the machine` : ''}.`
+  : disturbed ? `${disturbed} checks could not be judged: by this script's own evidence the machine, not the game, was at fault. That is not a pass; run it again on a quieter machine (\`npm run audio:stall\` says how quiet this one is).`
+    : `${results.length} checks, all passed. Captured from a browser with no sound card: nobody heard it.`);
+// 1: something is wrong with the game. 3: nothing was shown to be, but the machine got in the way of judging.
+process.exit(failed ? 1 : disturbed ? 3 : 0);

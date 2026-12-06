@@ -13,8 +13,15 @@ import { RotateGate } from './ui/components/rotate.tsx';
 import { App } from './ui/app.tsx';
 import { startApp } from './ui/pwa.ts';
 
-const canvas = document.getElementById('stage') as HTMLCanvasElement;
-const root = document.getElementById('ui') as HTMLElement;
-render(<App canvas={canvas} />, root);
-render(<RotateGate />, document.getElementById('gate') as HTMLElement);
-startApp();
+// `?listen` in the address: the listening room in place of the game. Every soundtrack by itself, for a person to hear.
+if (new URLSearchParams(location.search).has('listen')) {
+  // The orientation gate still stands: on a phone held upright it holds input back, and must be seen to.
+  render(<RotateGate />, document.getElementById('gate') as HTMLElement);
+  void import('./listen/listen.ts').then((m) => m.startListening());
+} else {
+  const canvas = document.getElementById('stage') as HTMLCanvasElement;
+  const root = document.getElementById('ui') as HTMLElement;
+  render(<App canvas={canvas} />, root);
+  render(<RotateGate />, document.getElementById('gate') as HTMLElement);
+  startApp();
+}

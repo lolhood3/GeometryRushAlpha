@@ -362,17 +362,17 @@ function apex(): Song {
   return { id: 'apex', bpm: 164, root: 36, scale: MINOR, kit, sections };
 }
 
-/* -------------------------------------------------------------- sixth track */
+/* ------------------------------------------------------------------ eclipse */
 
 /**
- * The sixth track: G dorian, 172. What comes after the summit. The other five put a kick on every beat; this one
+ * Eclipse, the sixth track: G dorian, 172. What comes after the summit. The other five put a kick on every beat; this one
  * does not. Its drums are a broken beat, kick on one and late in the bar, snare on two and four, the off notes
  * played a little late so that it leans. A low bass that growls, bells for the tune, and the raised sixth of the
  * dorian mode in every phrase, which is why it sounds neither sad nor bright.
  *
- * It has no level and no name yet: the level is the next milestone's, the name the owner's.
+ * It has no level yet: that is the next milestone's. The name is the owner's (decided after M4).
  */
-function sixth(): Song {
+function eclipse(): Song {
   const kit: Kit = {
     drums: {
       kick: { from: 165, to: 50, decay: 0.12, click: 0.45, drive: 0.2 }, snare: { tone: 210, decay: 0.085, bright: 0.65, noise: 0.75, body: 0.6 },
@@ -444,7 +444,7 @@ function sixth(): Song {
       stab: 'x..x..x.x..x..x.', lead: tuneHigh, counter: answer,
     },
   ];
-  return { id: 'sixth', bpm: 172, root: 43, scale: DORIAN, kit, sections, swing: 0.14, voicing };
+  return { id: 'eclipse', bpm: 172, root: 43, scale: DORIAN, kit, sections, swing: 0.14, voicing };
 }
 
 /* ------------------------------------------------------------ menu and click */
@@ -486,10 +486,10 @@ function metronome(): Song {
   };
 }
 
-/** The tracks of the catalogue, in order. The sixth has no level yet. */
-export const TRACK_SONGS = ['genesis', 'velocity', 'overdrive', 'quantum', 'apex', 'sixth'] as const;
+/** The tracks of the catalogue, in order. Eclipse has no level yet. */
+export const TRACK_SONGS = ['genesis', 'velocity', 'overdrive', 'quantum', 'apex', 'eclipse'] as const;
 
-const BUILDERS: Record<string, () => Song> = { genesis, velocity, overdrive, quantum, apex, sixth, menu, metronome };
+const BUILDERS: Record<string, () => Song> = { genesis, velocity, overdrive, quantum, apex, eclipse, menu, metronome };
 const cache = new Map<string, Song>();
 
 /** Adds a song built at run time (the daily remix), replacing any earlier one with the same id. */

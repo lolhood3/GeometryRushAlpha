@@ -125,6 +125,8 @@ export class Voices {
   private readonly depth: number;
   /** For measuring one instrument at a time: when set, only these tones sound. The kick still ducks the rest. */
   solo: ReadonlySet<number> | null = null;
+  /** These tones do not sound (the listening room's switches). A muted kick still ducks the rest, as a solo does. */
+  muted: ReadonlySet<number> | null = null;
 
   constructor(a: AudioEngine, g: Group, song: Song) {
     this.a = a;
@@ -147,10 +149,12 @@ export class Voices {
     const kit = this.song.kit;
     t += e.late;
     const solo = this.solo;
-    if (solo && !solo.has(e.tone) && e.tone !== Tone.Kick && e.tone !== Tone.Sweep) return;
+    const muted = this.muted;
+    const silent = (solo !== null && !solo.has(e.tone)) || (muted !== null && muted.has(e.tone));
+    if (silent && e.tone !== Tone.Kick && e.tone !== Tone.Sweep) return;
     switch (e.tone) {
       case Tone.Kick: {
-        if (!solo || solo.has(Tone.Kick)) this.hit(0, t, e.vel, false);
+        if (!silent) this.hit(0, t, e.vel, false);
         // Sidechain: duck the tonal bus and let it swell back.
         const p = this.g.pump.gain;
         p.cancelScheduledValues(t);

@@ -320,7 +320,8 @@ takes ears.
 
 ## The music (3.0, in progress)
 
-Six soundtracks, the menu piece and the click of the calibration tool, all in
+Six soundtracks (Genesis, Velocity, Overdrive, Quantum, Apex and the new
+**Eclipse**), the menu piece and the click of the calibration tool, all in
 `src/game/music/songs.ts` as data: a tempo, a key, a set of instruments, and
 parts made of patterns written sixteen characters to the bar. The notation is
 at the top of `src/engine/audio/song.ts`.
@@ -337,11 +338,27 @@ Drums are worked out once per song as samples (`drums.ts`) and a hit is one
 audio node. The five tracks of 2.6 keep their tempo and the length of every
 part, because the levels are built on them.
 
+### Listening to it
+
+Add `?listen` to the game's address (`http://localhost:5173/?listen`, or the
+same on a build). The **listening room** plays every soundtrack through the
+game's own player and mixer with nothing else running: start at any part,
+hear the two bars that lead into any part (the cuts and the drops), switch
+instruments off, change the volume, and save a song as a WAV file. At its foot
+it shows what the device reports about its audio (latency, underruns) and how
+the scheduler is keeping up; the Copy button puts that on the clipboard.
+
+The five tracks that have a level are heard with their gameplay in the game
+itself. Eclipse has no level yet and is heard only there.
+
+### Checking it
+
 ```
 npm run music                      # render every song, measure it
 npm run music -- --out music-check # also write a WAV of each, to listen to
 npm run audio:live                 # the game in a browser, its sound captured live
 npm run audio:live -- --deep apex --out audio-check
+npm run audio:stall                # where the time goes when the music stumbles
 ```
 
 `npm run music` renders each song through the game's own mixer and checks that
@@ -356,8 +373,26 @@ start, a pause and resume, a restart, a crash and retry, a checkpoint and a
 practice part: what sounds must be the song, at the position the game's clock
 gives, to within half a millisecond.
 
-Neither has ears. A song can pass both and be dull or harsh; that takes the
-WAV files and a person, and the game on a real device.
+How far the game's clock may be from the audio clock is not a chosen number
+there. The recorder notes, in the audio thread, when each block was produced
+by the wall clock; a frame may find the two clocks apart by half the audio
+buffer and by as much as the audio thread ran late in that session, and no
+more. A note given up as late is never passed: it fails, or, when the
+scheduler was kept waiting longer than it schedules ahead and the page had no
+long task of its own, it is reported as `DISTURBED` and the script ends with
+status 3.
+
+`npm run audio:stall` is a study, not a check. It plays the music alone, the
+game at its plainest and heaviest, the game with other programs fighting for
+the processors, and the page held still on purpose, and watches four clocks:
+the page's thread, the audio thread, the machine (`/proc/stat` and its own
+timer) and the music player's account of itself. It then says whose doing
+each stall was. The player schedules 0.32 s ahead, which with its 30 ms
+interval is exactly what covers the 0.3 s the game itself rides out before it
+re-starts the music; `tests/music.test.ts` holds that.
+
+None of this has ears. A song can pass all of it and be dull or harsh; that
+takes the listening room and a person, and the game on a real device.
 
 ## Visual checks
 

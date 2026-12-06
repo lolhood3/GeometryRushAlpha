@@ -16,7 +16,8 @@
     "regress": "node scripts/regress.mjs",
     "sounds": "node scripts/sounds.mjs",
     "music": "node scripts/music.mjs",
-    "audio:live": "node scripts/audio-live.mjs"
+    "audio:live": "node scripts/audio-live.mjs",
+    "audio:stall": "node scripts/audio-stall.mjs"
   },
   "dependencies": {
     "@fontsource-variable/geist": "^5.3.0",

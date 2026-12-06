@@ -68,10 +68,21 @@ export class MusicPlayer {
   private timer: ReturnType<typeof setInterval> | null = null;
   private readonly list = newEventList();
   /** Counted for the checks: how many times music was started, and how many steps were given up as too late. */
+  /** Tones that are switched off (the listening room). Changing the set takes effect with the next notes scheduled. */
+  muted: ReadonlySet<number> | null = null;
   starts = 0;
   skipped = 0;
-  /** How long the scheduler was kept from running, the last time a step was given up (seconds). */
+  /** How long the scheduler was kept from running, the last time a step was given up (seconds), and when (`Date.now()`). */
   lastStall = 0;
+  lastStallAt = 0;
+  /**
+   * How close the music has come to running dry since it was started: the least scheduled sound there was left
+   * when the scheduler next ran (seconds; `LOOKAHEAD` less the scheduler's own interval when all is well, below
+   * zero when notes were given up), and the longest the scheduler was kept waiting between two runs.
+   */
+  marginMin = LOOKAHEAD;
+  waitMax = 0;
+  private lastRun = 0;
 
   constructor(audio: AudioEngine) {
     this.audio = audio;
@@ -92,6 +103,7 @@ export class MusicPlayer {
     const delay = opts.delay ?? 0.06;
     const group = makeGroup(a, song.kit.level ?? 1);
     const voices = new Voices(a, group, song);
+    voices.muted = this.muted;
     voices.prepare();
     // The clock is read once, after everything that takes time: this is the origin the game's clock uses too.
     const now = ctx.currentTime;
@@ -100,6 +112,9 @@ export class MusicPlayer {
     this.t0 = now + delay - offset;
     this.nextStep = Math.ceil(offset / c.stepDur - 1e-6);
     this.starts++;
+    this.marginMin = LOOKAHEAD;
+    this.waitMax = 0;
+    this.lastRun = 0;
 
     if (opts.fadeIn) {
       group.out.gain.setValueAtTime(0.0001, now);
@@ -159,7 +174,16 @@ export class MusicPlayer {
     const now = a.ctx.currentTime;
     // Steps that a stall has put behind the clock are not played late: the music stays where the clock says it is.
     const due = Math.floor((now - 0.01 - this.t0) / c.stepDur) + 1;
-    if (due > this.nextStep) { this.skipped += due - this.nextStep; this.lastStall = now - this.t0 - this.nextStep * c.stepDur + LOOKAHEAD; }
+    // Bookkeeping for the checks: a handful of arithmetic per run, nothing kept.
+    const wall = performance.now();
+    if (this.lastRun > 0) {
+      const waited = (wall - this.lastRun) / 1000;
+      if (waited > this.waitMax) this.waitMax = waited;
+      const margin = this.t0 + this.nextStep * c.stepDur - now;
+      if (margin < this.marginMin && (this.loop || this.nextStep <= c.totalSteps)) this.marginMin = margin;
+    }
+    this.lastRun = wall;
+    if (due > this.nextStep) { this.skipped += due - this.nextStep; this.lastStall = now - this.t0 - this.nextStep * c.stepDur + LOOKAHEAD; this.lastStallAt = Date.now(); }
     this.nextStep = scheduleSteps(c, v, this.t0, this.nextStep, now, now + LOOKAHEAD, this.loop, this.list);
     const idx = this.loop ? 0 : this.nextStep;
     if (idx > c.totalSteps && this.timer !== null) { clearInterval(this.timer); this.timer = null; }

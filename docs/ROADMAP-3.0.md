@@ -90,20 +90,24 @@ replays, practice checkpoints and the solver keep working.
 - Audio: everything is timed from the existing AudioClock and beat map; a
   per-song intensity map drives lighting states; interaction sounds; ambience.
 
-### M4 — Music and audio engine — done (see "M4 report")
+### M4 — Music and audio engine — technically done; musical approval pending (see "M4 report" and "M4 follow-up")
 Six soundtracks as data. The five existing ones are **reconstructed**: each
 has its own instruments, drums and arrangement, and keeps what it is known by
 (owner, 2026-12-06: substantial reconstruction, identity preserved where
-appropriate; this refines decision 2). The sixth is original. Each comes with
+appropriate; this refines decision 2). The sixth, **Eclipse**, is original. Each comes with
 the section and intensity map M3's reactions read, now taken from the notes
 that actually sound.
 
 **Tempo and length are fixed here, as planned: at the values of 2.6.** Every
 part of the five keeps its bar count. The levels are built on them bar for bar
-and M5 builds on exactly this. The sixth is 172 bpm, 56 bars, 78.1 s.
+and M5 builds on exactly this. Eclipse is 172 bpm, 56 bars, 78.1 s. The owner
+confirmed on 2026-12-06 that tempo, key and bar structure of the five stay as
+set here unless a concrete compatibility problem is shown.
 
-The identity of the sixth track is set; **its name is proposed to the owner in
-the M4 report**.
+**Status (owner, 2026-12-06).** The implementation stays. **The music is not
+approved**: nobody has heard it, and it cannot be approved on measurements.
+The owner listens first, in the listening room (`?listen`) and in the game.
+**M5 does not start before that.**
 
 ### M5 — Level design
 - Five tracks rebuilt and one new track, using M2's mechanics where they serve
@@ -426,6 +430,7 @@ Two things did change and are stated here rather than hidden:
    with a dedicated testing build, a checklist and a performance report
    prepared for it. Headless results are never presented as device results.
 4. **Name of the sixth track.** Proposed at M4, once its identity is set.
+   **Eclipse** (owner, 2026-12-06). In code its id is `eclipse`.
 5. **Regression pass before M2.** Done; see "Regression pass after M1".
 6. **Version and workflow.** 2.6.0 until the release; same branch; no pull
    request until the release.
@@ -666,12 +671,13 @@ every part of every track was one template with five sets of notes.
 | **Overdrive** 144, E phrygian | chords, the riff | Driven kick, noisy snare, resonant bass, detuned lead, chord stabs between the beats, toms out of the drops. The riff starts low on a square under a closed filter, and reaches the lead only at the drop. Drop 2 (11 bars) alternates two kick and snare bars and has the riff in two octaves. | Cuts of 2 and 4; tom fills and a riser end the drops. |
 | **Quantum** 152, F sharp harmonic minor | chords, the figure | **The kick falls 3+3+2 instead of on every beat** in builds and drops; metallic hats; the figure on a glass-like wave, bells answering from the sides; the lifts go back to four on the floor; the last part is a whole tone up. | The picture's pulse follows the kick, so it is syncopated too; cuts of 4, 6 and 4. |
 | **Apex** 164, C minor | chords, the anthem, the falling figure | Long heavy kick, wide detuned lead, clap on the snare. Break: the falling figure at half speed. The anthem carries the drops, the falling figure the lifts and the counter voice. **The last three parts are a whole tone higher.** | Cuts of 4, 8, 4 and 2; tom fills. |
-| **Sixth** 172, G dorian (new) | – | **No kick on every beat**: a broken beat (kick on one and late in the bar, snare on two and four, ghost notes), off sixteenths played 14% late. Growling detuned bass, bell lead, organ chords with the seventh. Two breaks, a long lift, and the last 12 bars a minor third up. 56 bars, 78.1 s. | No level yet (M5). Kick, snare, bass and tune are never swung (tested): what a player times by is on the grid. |
+| **Eclipse** 172, G dorian (new) | – | **No kick on every beat**: a broken beat (kick on one and late in the bar, snare on two and four, ghost notes), off sixteenths played 14% late. Growling detuned bass, bell lead, organ chords with the seventh. Two breaks, a long lift, and the last 12 bars a minor third up. 56 bars, 78.1 s. | No level yet (M5). Kick, snare, bass and tune are never swung (tested): what a player times by is on the grid. |
 
 **The sixth track's identity and a name.** What comes after the summit: the
 only track not built on four kicks a bar, in the one mode of the six that is
 neither minor-dark nor bright. Proposed name: **Eclipse**. Alternatives:
-*Afterglow*, *Horizon*. In code it is `sixth` until the owner names it.
+*Afterglow*, *Horizon*. (The owner chose Eclipse on 2026-12-06; the id in code
+is now `eclipse`.)
 
 ### Synchronisation
 
@@ -732,7 +738,7 @@ neither minor-dark nor bright. Proposed name: **Eclipse**. Alternatives:
 | Overdrive | 107.1 → 84.3 | 214 | 0.111 → 0.116 | 0.58 |
 | Quantum | 117.1 → 61.8 | 149 | 0.121 → 0.114 | 0.62 |
 | Apex | 127.5 → 103.4 | 202 | 0.117 → 0.118 | 0.56 |
-| Sixth | 61.3 | 145 | 0.110 | 0.65 |
+| Eclipse | 61.3 | 145 | 0.110 | 0.65 |
 
 Every track makes fewer audio nodes than in 2.6 although it plays more parts,
 because of the drums. Loudness was set to 2.6's so the effects keep their
@@ -754,7 +760,9 @@ figure moved by 40% between runs here and is not a comparison.
   up after a stall, once a frame where the clock read 19 ms off. The live
   check's limits for the clock were set before any measurement and were
   changed after it: 99 frames in 100 within 16 ms (was: every frame), and the
-  simulation less than one step ahead (was: 0.5 ms).
+  simulation less than one step ahead (was: 0.5 ms). **The owner did not
+  accept that. All three events were investigated and every one of these
+  limits was replaced or justified: see "M4 follow-up".**
 - Rendering a song twice gives samples that differ by up to 8e-7 of full
   scale. The notes and times are identical; the difference is the browser's.
 - The sixth track has no level, card or preview: M5 and M6. The five still
@@ -764,3 +772,259 @@ figure moved by 40% between runs here and is not a comparison.
 - The menu piece has new instruments; its 2.6 loudness was never measured.
 - Stored volume and calibration settings are untouched.
 
+## Decisions (owner, 2026-12-06, after M4)
+
+1. **The limiter's 6 ms stay uncompensated.** No global change to timing.
+   Measuring output latency, and an optional calibration, are investigated
+   separately and must not shift anybody's existing calibration.
+2. **The sixth track is Eclipse.**
+3. **The music is approved by listening, not by measurement.** Before M5
+   depends on it the owner hears all five redesigned arrangements and Eclipse:
+   arrangement, mix, transitions, drops, balance of the instruments, and how
+   it sits with the gameplay.
+4. **Stalls and dropped notes are investigated**, the machine's doing told
+   apart from the scheduler's. Limits are not widened to make a check pass.
+5. **Tempo, key and bars of the five stay** as M4 set them, unless a concrete
+   compatibility problem is shown.
+6. M4's implementation stays committed; the roadmap and the versioning
+   workflow continue (2.6.0, this branch, no pull request).
+
+## M4 follow-up
+
+Done after the owner's review of M4, before M5. Four things: a way to hear the
+music, the stalls, the limits that had been widened, and output latency.
+
+### Hearing it: the listening room
+
+`?listen` after the game's address opens the **listening room** in place of
+the game (`src/listen/listen.ts`; in every build, loaded only when asked for,
+13 kB). It plays the six soundtracks and the menu piece through the game's
+own player and mixer with nothing else running:
+
+- each song as a strip of its parts; a part starts the song there;
+- an arrow at every join starts two bars before it: the cuts, the fills and
+  the drops, which is where an arrangement works or does not;
+- ten switches take instruments out (kick; snare, claps and toms; hats and
+  shaker; bass; arpeggio; lead; second voice; chords; stabs; risers and
+  crashes), to hear the balance and what each part does;
+- the music volume, with 0.8 as a new player gets it;
+- "Render to a WAV file" saves a song as the game's mixer gives it;
+- "This device": what the browser reports about its sound (latencies,
+  underruns) and how the scheduler is keeping up, with a Copy button.
+
+The five tracks that have a level are heard **with their gameplay in the game
+itself**: the levels are still the 2.6 layouts, so this is also the test of
+whether the new arrangements fit the gameplay they have to keep. Eclipse has
+no level and is heard only in the listening room.
+
+Checked here: the page loads, every song starts at any part, the position
+readout follows, and the switches work (Apex from 20 s: level 0.087 with
+everything on, 0.00002 with everything off, 0.066 with the kick alone). **Not checked: how any of it sounds.** There is no 2.6
+against 3.0 switch (the 2.6 songs are no longer in the tree): the released 2.6
+in a second tab is the comparison.
+
+### The stalls: what was measured
+
+`npm run audio:stall` (`scripts/audio-stall.mjs`) plays 30 s of Apex under
+each condition and watches four clocks: the page's thread (a 10 ms timer,
+frames, the browser's own report of long tasks), the audio thread (when each
+128-sample block was produced by the wall clock, and whether any was left
+out), the machine (`/proc/stat` five times a second, and the script's own
+timer, which no page can hold up), and the player's own account (new counters
+in `music.ts`: the longest it waited, the least it had scheduled ahead).
+
+33 runs (a 34th was void: an edit of mine reloaded the page under it):
+
+| Condition | Runs | Scheduler waited, at most | Least scheduled ahead (of 320 ms) | Steps given up | Audio blocks left out |
+|---|---|---|---|---|---|
+| The music alone | 3 | 44 ms | 284 ms | 0 | 0 |
+| The game, Low, 480 × 270 | 7 | 54 ms | 273 ms | 0 | 0 |
+| The game, High, 1366 × 768 (6.6 frames a second in software) | 2 | 31 ms | 291 ms | 0 | 0 |
+| The music alone, 4 busy programs | 2 | 68 ms | 276 ms | 0 | 0 |
+| The game, 1 busy program | 2 | 115 ms | 242 ms | 0 | 0 |
+| The game, 2 busy programs | 3 | 139 ms | 226 ms | 0 | 0 |
+| The game, 4 busy programs | 3 | 118 ms | 199 ms | 0 | 0 |
+| The game, 8 busy programs | 2 | 123 ms | 191 ms | 0 | 0 |
+| The game, this project's type check and tests alongside | 3 | 188 ms | 209 ms | 0 | 0 |
+| The game, while the live check renders its reference in the page | 3 | 175 ms | 228 ms | 0 | 0 |
+
+The host took 0.0 to 0.2% of the time and the script's own timer was never
+more than 11 ms late: the machine as a whole did not stand still. With the
+software renderer the two processors are 96 to 100% busy in every game run.
+
+**The page held still on purpose** (the music alone): 50 to 340 ms, nothing
+lost; 380 ms, one step; 450 ms, two; 600 ms, three. Each time the audio
+thread went on undisturbed: sound that is already scheduled does not depend
+on the page.
+
+**No scheduling fault was found.** A step is given up only when the scheduler
+was kept waiting longer than it schedules ahead; in no run was one given up
+after a shorter wait. `tests/music.test.ts` now plays the scheduler against a
+clock of its own with a stall at 40 alignments: up to the 0.3 s the game
+rides out, not one note lost, moved or doubled; beyond, exactly the notes
+whose time had passed, and nothing after them late.
+
+### The three events of M4, one by one
+
+1. **A hole in a recording: the check's fault.** The recorder stamped each
+   8192 samples with the audio thread's frame counter. While the page makes
+   audio nodes, that counter is now and then read **one block stale** and
+   catches up on the next (0 to 21 times in 30 s; no sound is lost: the block
+   count and the counter agree at the end of every run). One block in 64
+   carried a stamp, so now and then a stamp was 2.9 ms early and looked like a
+   hole. The recorder now counts its own blocks, and counts blocks the audio
+   thread really left out: none in any run after the context has started. The
+   old recordings no longer exist, so this explains the hole; it cannot be
+   shown on it.
+2. **A frame with the clock 19 ms off: the audio thread ran late, not the
+   transport.** The audio clock advances a buffer at a time (10 ms here) and a
+   buffer produced late holds it back. In all 25 runs that sampled the clocks,
+   the furthest a frame found the transport from the audio clock is within
+   half a buffer plus what the audio thread ran late in that run, measured
+   independently in the audio thread: 5.8 to 16.3 ms on a quiet machine, 48 ms
+   with eight busy programs where the audio thread ran 75 ms late. The average
+   stays 2.1 to 2.5 ms everywhere (3.3 in that worst run). The M4 check also
+   read the clock with a call that moves it; it now reads without.
+3. **A note given up with 0.22 s scheduled ahead: not reproduced, not
+   attributed.** No step was given up in 33 runs or in the live pass. The
+   longest waits measured (188 ms with the type check and tests running
+   alongside, 175 ms while the check's own render ran in the page) would have
+   left 30 to 45 ms of 0.22 s: thin enough that one of them plus a little more
+   explains it, and that is as far as the evidence goes. The run that lost
+   the note recorded nothing but the count. Every loss now carries its
+   evidence: how long the scheduler waited, the page's longest task, how late
+   the script's own timer ran.
+
+### The four limits that had been widened
+
+| Limit | Before M4's failures | Widened to | Now | On what grounds |
+|---|---|---|---|---|
+| Transport against the audio clock | every frame, one fixed limit | 99 in 100 within 16 ms, worst 40 | average within a quarter of the audio buffer and 1 ms (3.5); worst within half a buffer, what the audio thread ran late in that session, and 2 ms (8.8 to 18.3 in the last pass) | derived from the audio thread's own timing, measured in the same session; holds in all 25 study runs, and is far tighter than 40 whenever the audio thread was on time |
+| Simulation ahead of the music | 0.5 ms | less than one step (4.17 ms) | what the clock's smoothing can draw it back: 3% × 4 readings a frame × (half a buffer + lateness), 0.86 to 2.0 ms in the last pass | follows from `transport.ts`; measured 0.00 to 0.69 ms in the study |
+| A kick on its sixteenth | 1 sample | 4 samples | **1 sample** | two causes found and removed in the check: it laid the bare drum samples against a kick the mixer had shaped (now: the kick as the same mixer gives it by itself), and in the first 50 ms of a context's life the limiter passes a soft kick 1 to 2 samples later (shown with a kick played by hand at 0, 128 and 1024 samples; now a quarter second of silence first). Five songs 0 samples, Eclipse and the menu 1 |
+| Look-ahead of the scheduler | 0.22 s | 0.32 s | **0.32 s, kept** | not a limit of a check but the engine's margin, and it has a reason of its own: the game re-starts the music once the simulation is 0.3 s behind, and 0.32 s with the 30 ms interval is exactly what brings every note through a stall up to there. With 0.22 a stall of 0.2 to 0.3 s lost notes without a re-start (a test shows it). Cost: about a tenth of a second more notes scheduled ahead |
+
+A note given up is never passed by the live check. It is `FAIL`, or
+`DISTURBED` when the scheduler waited longer than the look-ahead and the page
+had no long task of its own; the script then ends with status 3, which is not
+a pass. The live pass on this tree: **97 of 97**.
+
+### Found on the way, not changed
+
+- **After a re-start of the music in mid-run the game waits out the output
+  latency.** When the simulation falls 0.3 s behind, the music is re-started
+  at its position with no lead, and the clock then reads that position less
+  the output latency: the game stands for that long (31.7 ms here; on a
+  wireless headset it would be the headset's whole latency). 2.6 does the
+  same. It only follows a stall that is itself visible. Proposed for M7:
+  start the music the latency further on. Not changed now: it is the game's
+  clock.
+- The game reads its clock up to four times a frame and each reading follows
+  the audio clock by 3%: the smoothing therefore depends a little on what a
+  frame does. Measured effect at most 0.69 ms.
+- The scheduler runs on the page's thread. A sequencer in the audio thread
+  would not care about the page at all. Not proposed for 3.0 unless a real
+  device shows stalls beyond 0.3 s in play.
+- The first Play after a page has loaded is followed by 0.2 s in which the
+  page is busy (measured in the listening room). The game's lead-ins (0.6 to
+  1.5 s) cover it; the listening room now gives its first start half a second.
+
+### Output latency: investigation and proposal
+
+**What the game does (unchanged).** The clock is the audio clock less a
+latency: what the browser reports as `outputLatency` if that is between 0 and
+0.5 s, else `baseLatency`, plus the player's own offset (`audioOffsetMs`, set
+by hand or by tapping along to a click in Settings).
+
+**Why the limiter's 6 ms are rightly left alone.** The click of the
+calibration goes through the same mixer and the same limiter as the music. A
+player who calibrated by tapping has the 6 ms in their offset already; adding
+them globally would count them twice for those players and move everyone
+else's timing by 6 ms. Nothing is changed.
+
+**What a browser can say** (browser-compat-data of MDN, read 2026-12-06):
+
+| Reading | Chrome | Firefox | Safari | What it is |
+|---|---|---|---|---|
+| `baseLatency` | 58 | 70 | 14.1 | the browser's own buffer |
+| `outputLatency` | 102 | 70 | **18.4** | what the system says the output adds |
+| `getOutputTimestamp()` | 57 | 70 | 14.1 | which sample is at the output now, with the page's clock at that moment |
+| `playbackStats` | 146 | no | no | measured latency and **underruns** |
+
+On Safari before 18.4 the game falls back to `baseLatency` and so compensates
+too little by whatever the device's output adds. That is 2.6's behaviour too.
+
+**Measured here** (a browser with no sound card playing into nothing: it shows
+the readings exist and agree with each other, nothing about a real device):
+base 10.0 ms; output latency 32.0 ms; output timestamp 34.8 ms behind the
+audio clock (30.0 to 39.6); playback statistics 34.9 ms on average, no
+underruns.
+
+**What no browser can say:** how long the sound takes from the system to the
+ear (a wireless headset may add far more than is reported), how late the
+screen shows a frame, how late a press arrives. Only a person can close that
+gap: by tapping (which is right for play precisely because it contains the
+press and the person), or by sliding a flash against a click until they meet
+(no press in it; says only sound against picture). A microphone would measure
+output and input together, cannot tell them apart, and needs permission: not
+proposed.
+
+**Proposal. Nothing of it is built; none of it touches `audioOffsetMs` or
+what it means, and no stored offset is ever changed by the game.**
+
+1. *Readings from the real devices first.* The listening room's "This
+   device" panel shows all four readings and the underruns, with a Copy
+   button. The Chromebook's and the phone's figures, on speakers and on a
+   headset, are the first facts this question gets. Goes into M7's checklist.
+2. *Remember what the device reported when a calibration was made* (a new,
+   optional field next to the offset; absent in old saves, which stay as they
+   are). If the reported latency is later more than 40 ms from it (a headset
+   was connected), Settings says so and offers the tap test. The offset is
+   never moved without the player.
+3. *The limiter stays uncompensated.* New tap calibrations contain it; old
+   ones already do; untouched players are not moved.
+4. *`getOutputTimestamp()` as the game's clock source,* instead of a clock
+   that advances a buffer at a time and is smoothed: against it the transport
+   sits 0.3 to 1.1 ms away on average here (1.6 in the most loaded run),
+   against the stepped clock 2.1 to 2.5 (3.3). It would change the game's clock, so it is tried on the devices in M7
+   and not introduced blind.
+5. *Underruns in M7's testing build* where the browser reports them (Chrome
+   146 on): the one direct sign that a device's sound card was not fed in
+   time.
+6. *Not proposed:* an offset per output device. Browsers do not reliably say
+   which output is in use (`setSinkId` and `sinkId` are Chrome only).
+
+### Changes
+
+- `src/listen/listen.ts` (new), `src/main.tsx` (`?listen`).
+- `src/engine/audio/synth.ts`, `music.ts`: `muted` (the switches);
+  `marginMin`, `waitMax`, `lastStallAt` (bookkeeping, a few additions a run).
+- `src/game/music/songs.ts`: the sixth track is `eclipse`.
+- `scripts/audio-stall.mjs` (new, `npm run audio:stall`);
+  `scripts/audio-live.mjs` (recorder counts its own blocks and times the
+  audio thread; derived limits; reads the clock without moving it; `FAIL`
+  against `DISTURBED`); `scripts/music.mjs` (kick laid against the mixer's
+  kick; one sample).
+- `tests/music.test.ts`: two tests of the scheduler under a stall, the name.
+
+### Checks on this tree
+
+- `tsc` clean; **367 tests** pass (365 at M4).
+- Build: main script 414.06 kB (gzip 143.78; M4: 413.28 / 143.56); the
+  listening room is a separate 13.25 kB, loaded only by `?listen`.
+- `npm run music`: all pass, with the kick limit back at one sample.
+- `npm run audio:live`: 97 of 97 with the derived limits.
+- `npm run audio:stall`: 33 runs and the deliberate stalls, as above.
+- Full regression pass: **42 of 42**, 35.6 minutes (M4: 36.0).
+- Not run again: `npm run sounds` (the effects were not touched).
+
+### Not verified
+
+- **Nothing was heard.** The listening room exists so that the owner can.
+- No real device: every latency figure above is a null device's; every stall
+  figure is this 2-processor machine with a software renderer. How long a
+  Chromebook or a phone keeps the page waiting in play is not known.
+- The hole and the lost note of M4 are explained as far as the evidence
+  reaches (above); neither old run can be replayed.
+- What browsers do to a page's timers when its tab is in the background was
+  not tested. The game pauses when hidden; the listening room does not.

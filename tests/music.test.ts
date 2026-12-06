@@ -7,7 +7,9 @@ import { Transport } from '../src/engine/audio/transport.ts';
 import { songMap } from '../src/game/world/mood.ts';
 import { getLevel } from '../src/game/levels/index.ts';
 import type { AudioEngine } from '../src/engine/audio/engine.ts';
-import type { MusicPlayer } from '../src/engine/audio/music.ts';
+import { LOOKAHEAD, SCHEDULE_MS, scheduleSteps, type MusicPlayer } from '../src/engine/audio/music.ts';
+import type { Voices } from '../src/engine/audio/synth.ts';
+import { readFileSync } from 'node:fs';
 
 /**
  * M4 of 3.0: the music as data. What a song plays at each sixteenth is a function of the song and the step and of
@@ -55,10 +57,10 @@ test('catalogue: six tracks, and the five of 2.6 keep their tempo, their key and
     // The level that is played to it ends where it ends.
     assert.equal(songBeats(song), getLevel(id).endBeat, `${id}: the level and the song are the same length`);
   }
-  const sixth = getSong(TRACK_SONGS[5]);
-  assert.ok(!(TRACK_SONGS[5] in SHAPE_26), 'the sixth is a new track');
+  assert.equal(TRACK_SONGS[5], 'eclipse', 'the sixth track is Eclipse (named by the owner after M4)');
+  const sixth = getSong('eclipse');
   assert.ok(sixth.sections.some((s, i) => i > 0 && s.name === 'drop'), 'the sixth has a drop to preview');
-  for (const s of sixth.sections) assert.ok(['intro', 'build', 'drop', 'break', 'lift'].includes(s.name), `sixth: a part called ${s.name} has no name on the route`);
+  for (const s of sixth.sections) assert.ok(['intro', 'build', 'drop', 'break', 'lift'].includes(s.name), `eclipse: a part called ${s.name} has no name on the route`);
 });
 
 test('notation: every pattern is whole bars of characters its lane understands', () => {
@@ -320,4 +322,70 @@ test('transport: the game\'s clock and the music have one origin, however long t
     t.stop();
     assert.equal(t.running, false);
   }
+});
+
+// ── A stall of the page's thread ───────────────────────────────────────────────────────────────────────────────
+// The scheduler runs on the page's thread every SCHEDULE_MS and schedules LOOKAHEAD ahead. Played here against a
+// clock of the test's own: the page stands still once, for a chosen time, at a chosen moment.
+function playThrough(song: Song, stallAt: number, stall: number, lookahead = LOOKAHEAD): { notes: Map<string, number>; doubled: number } {
+  const c = getCompiled(song);
+  const notes = new Map<string, number>();
+  let doubled = 0;
+  const voices = { play(e: NoteEvent, at: number) { const k = `${Math.round((at - T0) / c.stepDur * 1000) / 1000}:${e.tone}:${e.midi}`; if (notes.has(k)) doubled++; notes.set(k, at); } } as unknown as Voices;
+  const T0 = 1;
+  let next = 0, now = 0.9, stalled = false;
+  while (now < T0 + 12) {
+    next = scheduleSteps(c, voices, T0, next, now, now + lookahead, false);
+    if (!stalled && now >= stallAt) { now += stall; stalled = true; } else now += SCHEDULE_MS / 1000;
+  }
+  return { notes, doubled };
+}
+
+test('a stall: while the page stands still for no longer than the game itself rides out, not one note is lost, moved or doubled', () => {
+  // The game re-starts the music at the simulation's position once it is MAX_CATCHUP steps behind. Up to there the
+  // music must come through whole: that, and not a flaky check, is what fixes the look-ahead.
+  const src = readFileSync(new URL('../src/game/game.ts', import.meta.url), 'utf8');
+  const rides = Number(/const MAX_CATCHUP = (\d+);/.exec(src)?.[1]) / 240;
+  assert.ok(rides > 0.1 && rides < 1, 'the game\'s own limit was found');
+  assert.ok(LOOKAHEAD - SCHEDULE_MS / 1000 + 0.01 >= rides - 1e-9, `the look-ahead (${LOOKAHEAD} s) less one run of the scheduler covers the ${rides} s the game rides out`);
+  for (const id of ['genesis', 'apex', 'eclipse']) {
+    const song = getSong(id);
+    const whole = playThrough(song, Infinity, 0);
+    assert.ok(whole.notes.size > 100 && whole.doubled === 0, `${id}: the song plays`);
+    for (let k = 0; k < 40; k++) {
+      // Every alignment of the stall with the scheduler's own interval and with the song's steps.
+      const got = playThrough(song, 3 + k * 0.0173, rides);
+      assert.equal(got.doubled, 0, `${id}: nothing is played twice`);
+      assert.equal(got.notes.size, whole.notes.size, `${id}: a stall of ${rides} s at ${(3 + k * 0.0173).toFixed(3)} s lost ${whole.notes.size - got.notes.size} notes`);
+      for (const [key, at] of whole.notes) assert.equal(got.notes.get(key), at, `${id}: a note moved`);
+    }
+  }
+});
+
+test('a stall: a longer one costs the notes whose time passed and nothing else, and what follows is on time', () => {
+  const song = getSong('apex');
+  const c = getCompiled(song);
+  const whole = playThrough(song, Infinity, 0);
+  let lostSome = 0;
+  for (let k = 0; k < 40; k++) {
+    const at = 3 + k * 0.0173, stall = 0.6;
+    const got = playThrough(song, at, stall);
+    assert.equal(got.doubled, 0);
+    for (const [key, t] of whole.notes) {
+      const g = got.notes.get(key);
+      if (g === undefined) {
+        // Lost: its time had passed when the page ran again, and it had not been scheduled before the page stood still.
+        assert.ok(t < at + SCHEDULE_MS / 1000 + stall && t >= at + LOOKAHEAD - c.stepDur - 1e-9, `a note at ${t.toFixed(3)} was lost by a stall from ${at.toFixed(3)} to ${(at + stall).toFixed(3)}`);
+        lostSome++;
+      } else {
+        // Kept: on its time, or, if the page woke within 10 ms after it, at once (never later than that).
+        assert.ok(g >= t && g - t <= 0.01 + 1e-9, `a note is ${((g - t) * 1000).toFixed(1)} ms late`);
+      }
+    }
+  }
+  assert.ok(lostSome > 0, 'a stall of 0.6 s does cost notes: the test can tell');
+  // What 2.6 scheduled ahead (0.22 s) did not cover what the game rides out: this is the difference the 0.32 makes.
+  let lost26 = 0;
+  for (let k = 0; k < 40; k++) lost26 += whole.notes.size - playThrough(song, 3 + k * 0.0173, 0.3, 0.22).notes.size;
+  assert.ok(lost26 > 0, 'with 0.22 s scheduled ahead a stall of 0.3 s loses notes');
 });

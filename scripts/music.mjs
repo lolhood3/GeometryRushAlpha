@@ -3,7 +3,7 @@
  *
  *   npm run music                        # the table, and exit 1 if a song fails a check
  *   npm run music -- --out music-check   # also a WAV of every song, to be listened to
- *   npm run music -- --only genesis,sixth
+ *   npm run music -- --only genesis,eclipse
  *   npm run music -- --json file         # the numbers, for comparing one version of the songs with another
  *
  * Each song is rendered in a real browser's offline audio context, scheduled a window at a time exactly as the
@@ -16,8 +16,8 @@
  *     two added together (a phone) are not quieter than either (nothing cancels);
  *   - the song ends: five seconds after the end nothing is left;
  *   - A NOTE IS WHERE THE TEMPO PUTS IT. The kicks of a part are found in the render by laying the kick's own
- *     samples against it. Each must be on its sixteenth, within four samples (a tenth of a
- *     millisecond: a sixteenth is seldom a whole number of samples, and a soft kick has no sharper edge than that);
+ *     sound, as the same mixer gives it by itself, against it. Each must be on its sixteenth to the sample; one
+ *     sample is allowed, because a sixteenth is seldom a whole number of samples;
  *   - STARTING IN THE MIDDLE GIVES THE SAME MUSIC. The song is rendered again from the start of a later part and
  *     from the middle of a bar, and laid against the same stretch of the full render. This is what a checkpoint,
  *     a resume and a practice part do;
@@ -148,26 +148,50 @@ try {
       chain -= 1000;
       const grid = { chain, kicks: 0, worst: 0, lags: [] };
       {
+        const { makeGroup, Voices } = await import('/src/engine/audio/synth.ts');
         const si = Math.max(0, song.sections.findIndex((x, i) => i > 0 && x.name === 'drop'));
         const first = song.loop ? 0 : c.starts[si], steps = Math.min(64, song.sections[song.loop ? 0 : si].bars * 16);
         const k = drumSamples('kick', song.kit.drums, RATE);
-        const solo = await renderSong(song, { rate: RATE, from: first * c.stepDur, seconds: steps * c.stepDur + 0.5, solo: [Tone.Kick], volumes: quietMix });
+        // A quarter of a second of silence first. In the first 50 ms of a context's life the limiter passes a soft
+        // kick one or two samples later than it does ever after (measured with a kick played by hand at 0, 128 and
+        // 1024 samples: nothing to do with scheduling); the game's context has run for seconds before any music.
+        const LEAD = 0.25;
+        const solo = await renderSong(song, { rate: RATE, from: first * c.stepDur, seconds: steps * c.stepDur + 0.5, lead: LEAD, solo: [Tone.Kick], volumes: quietMix });
         const list = newEventList();
         const n = Math.min(k.length, Math.round(0.05 * RATE));
-        for (let st = 0; st < steps; st++) {
+        // What the kicks are laid against: this song's kick as it leaves the same mixer by itself, started on a whole
+        // sample. The mixer's tone control shifts a soft kick's shape by a few samples; laid against the bare drum
+        // samples, as this check first did, that showed as "3 samples off" and four had to be allowed. Against the
+        // kick as the mixer gives it there is nothing to allow for but the rounding of a time to a sample.
+        const T0 = 2048;
+        let ev = null;
+        for (let st = 0; st < steps && !ev; st++) { eventsAt(c, first + st, list); for (let i = 0; i < list.n; i++) if (list.events[i].tone === Tone.Kick) ev = { ...list.events[i] }; }
+        let tmpl = null;
+        if (ev) {
+          const one = new OfflineAudioContext(2, T0 + n + 2048, RATE);
+          const e1 = AudioEngine.offline(one, quietMix);
+          e1.delay.delayTime.setValueAtTime((60 / song.bpm) * 0.75, 0);
+          const v1 = new Voices(e1, makeGroup(e1, song.kit.level ?? 1), song);
+          v1.prepare();
+          v1.solo = new Set([Tone.Kick]);
+          v1.play(ev, T0 / RATE);
+          tmpl = (await one.startRendering()).getChannelData(0).subarray(T0, T0 + n + 600);
+        }
+        for (let st = 0; tmpl && st < steps; st++) {
           eventsAt(c, first + st, list);
           let vel = 0; for (let i = 0; i < list.n; i++) if (list.events[i].tone === Tone.Kick) vel = list.events[i].vel;
           if (!vel) continue;
-          const at = Math.round(st * c.stepDur * RATE);
+          const at = Math.round((LEAD + st * c.stepDur) * RATE);
           let best = -Infinity, lag = 0;
-          for (let d = -60; d <= 500; d++) {
+          for (let d = -80; d <= 80; d++) {
             if (at + d < 0) continue;
-            let sum = 0; for (let i = 0; i < n; i++) sum += solo.left[at + d + i] * k[i];
+            let sum = 0; for (let i = 0; i < tmpl.length; i++) sum += solo.left[at + d + i] * tmpl[i];
             if (sum > best) { best = sum; lag = d; }
           }
           grid.kicks++; grid.lags.push(lag);
-          // The time of a sixteenth is seldom a whole number of samples; the browser plays it at the nearest one.
-          if (Math.abs(lag - chain) > Math.abs(grid.worst)) grid.worst = lag - chain;
+          // The time of a sixteenth is seldom a whole number of samples. The browser then plays the sound from
+          // between two of its samples, and where it is found best can be the sample either side: one is allowed.
+          if (Math.abs(lag) > Math.abs(grid.worst)) grid.worst = lag;
         }
       }
       // Twice the same.
@@ -197,7 +221,7 @@ try {
     console.log(`   parts: ${r.sections.map((s) => `${s.name} ${f(s.rms)}`).join(', ')}`);
     console.log(`   cost: ${r.nodes} nodes, ${f(r.nodesPerSec, 1)} a second${BEFORE[id] ? ` (2.6: ${BEFORE[id]})` : ''}; scheduling ${f(r.scheduleMs, 0)} ms, ${f(r.perStepUs, 0)} µs a step; rendered ${f(r.secs * 1000 / r.renderMs, 1)} times faster than it plays`);
     check(r.bad === 0, `${id}: every sample is a number`);
-    check(r.grid.kicks >= 4 && Math.abs(r.grid.worst) <= 4, `${id}: ${r.grid.kicks} kicks of a part each sit on their sixteenth (furthest ${r.grid.worst} samples, ${(Math.abs(r.grid.worst) / 44.1).toFixed(2)} ms, off), ${r.grid.chain} samples (${(r.grid.chain / 44.1).toFixed(2)} ms) after it, which is what the mixer's limiter takes`);
+    check(r.grid.kicks >= 4 && Math.abs(r.grid.worst) <= 1, `${id}: ${r.grid.kicks} kicks of a part each sit on their sixteenth (furthest ${r.grid.worst} samples off, one allowed for rounding a time to a sample); the mixer's limiter passes everything ${r.grid.chain} samples (${(r.grid.chain / 44.1).toFixed(2)} ms) later, the same for every sound`);
     check(r.peak <= 0.98 && r.peak >= 0.3, `${id}: neither clipped nor faint (peak ${f(r.peak)})`);
     check(r.rms >= 0.06 && r.rms <= 0.22, `${id}: level ${f(r.rms)} within 0.06 to 0.22 (2.6 was 0.10 to 0.12)`);
     check(Math.abs(Math.log2(r.rmsL / r.rmsR)) < 0.2, `${id}: left and right alike in level (${f(r.rmsL)}, ${f(r.rmsR)})`);
